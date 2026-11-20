@@ -25,6 +25,7 @@
 #include "amount.h"
 #include "asyncrpcoperation.h"
 #include "coins.h"
+#include "hash.h"
 #include "key.h"
 #include "keystore.h"
 #include "main.h"
@@ -122,6 +123,11 @@ static const unsigned int DEFAULT_TX_RETENTION_BLOCKS = 10000;
 
 //Default Retention Last N-Transactions
 static const unsigned int DEFAULT_TX_RETENTION_LASTTX = 200;
+
+//! Wallet changes waiting to be saved before a save is started early. One save
+//! is one database transaction, and the lock table caps how many records it can
+//! write, so saves start well below that cap.
+static const int64_t WALLET_PENDING_WRITES_SAVE = 2500;
 
 //Amount of transactions to delete per run while syncing
 static const int MAX_DELETE_TX_SIZE = 50000;
@@ -714,6 +720,9 @@ public:
     int64_t nOrderPos; //! position in ordered transaction list
 
     // memory only
+    //! Hash of this transaction's record as last saved, in the form it is stored
+    //! in (see CWallet::SavedRecordHash). Null when the saved record is unknown.
+    uint256 hashSavedRecord;
     mutable bool fDebitCached;
     mutable bool fCreditCached;
     mutable bool fImmatureCreditCached;
@@ -785,6 +794,7 @@ public:
         nImmatureWatchCreditCached = 0;
         nChangeCached = 0;
         nOrderPos = -1;
+        hashSavedRecord.SetNull();
     }
 
     ADD_SERIALIZE_METHODS;
@@ -1176,17 +1186,24 @@ public:
     std::map<std::string, std::set<uint256>> mapAddressTxids;
     std::map<uint256, ArchiveTxPoint> mapArcTxs;
     void LoadArcTxs(const uint256& wtxid, const ArchiveTxPoint& arcTxPt);
-    void AddToArcTxs(const uint256& wtxid, ArchiveTxPoint& arcTxPt);
     void AddToArcTxs(const CWalletTx& wtx, int txHeight, ArchiveTxPoint& arcTxPt);
 
     std::map<uint256, JSOutPoint> mapArcJSOutPoints;
     void AddToArcJSOutPoints(const uint256& nullifier, const JSOutPoint& op);
 
     std::map<uint256, SaplingOutPoint> mapArcSaplingOutPoints;
+    // Saved-record hash (see SavedRecordHash) of each archive outpoint record as
+    // last saved, by nullifier. Absent when the saved record is unknown.
+    std::map<uint256, uint256> mapArcSaplingOutPointsSaved;
     void AddToArcSaplingOutPoints(const uint256& nullifier, const SaplingOutPoint& op);
+    // Map a nullifier to its note, counting a new or changed mapping as a
+    // pending change.
+    void UpdateArcSaplingOutPoint(const uint256& nullifier, SaplingOutPoint op);
 
     std::map<uint256, IronwoodOutPoint> mapArcIronwoodOutPoints;
+    std::map<uint256, uint256> mapArcIronwoodOutPointsSaved;
     void AddToArcIronwoodOutPoints(const uint256& nullifier, const IronwoodOutPoint& op);
+    void UpdateArcIronwoodOutPoint(const uint256& nullifier, IronwoodOutPoint op);
 
     /**
      * pindex is the new tip being connected.  Public so these can be called from init.cpp.
@@ -1229,6 +1246,12 @@ protected:
         int arcIronwoodOutPointCount = 0;
         int arcIronwoodOutPointSkipCount = 0;
         int paymentAddressCount = 0;
+        // Records written by this save, and the saved-record hashes they take
+        // once it commits.
+        std::vector<std::pair<CWalletTx*, uint256>> savedTxs;
+        std::vector<std::pair<ArchiveTxPoint*, uint256>> savedArcTxs;
+        std::vector<std::pair<uint256, uint256>> savedArcSaplingOutPoints;
+        std::vector<std::pair<uint256, uint256>> savedArcIronwoodOutPoints;
 
         try {
             // Abort any uncommitted writes, including failures while serializing
@@ -1250,13 +1273,19 @@ protected:
 
             if (!IsCrypted()) {
                 for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
-                    auto wtx = wtxItem.second;
-                    // Write all transactions to disk
-                      if (!walletdb.WriteTx(wtxItem.first, wtx, false)) {
-                          LogPrintf("SetBestChain(): Failed to write CWalletTx, aborting atomic write\n");
-                          return false;
-                      }
-                      txCount++;
+                    // Write only transactions whose saved record differs, so the
+                    // size of a save follows the changes rather than the wallet.
+                    const uint256 recordHash = SavedRecordHash(wtxItem.second, false);
+                    if (recordHash == wtxItem.second.hashSavedRecord) {
+                        txSkippedCount++;
+                        continue;
+                    }
+                    if (!walletdb.WriteTx(wtxItem.first, wtxItem.second, false)) {
+                        LogPrintf("SetBestChain(): Failed to write CWalletTx, aborting atomic write\n");
+                        return false;
+                    }
+                    savedTxs.emplace_back(&wtxItem.second, recordHash);
+                    txCount++;
                 }
 
                 for (map<uint256, ArchiveTxPoint>::iterator it = mapArcTxs.begin(); it != mapArcTxs.end(); ++it)
@@ -1265,51 +1294,51 @@ protected:
                     uint256 txid = (*it).first;
                     ArchiveTxPoint* pArcTxPt = &(*it).second;
 
-                    if (pArcTxPt->writeToDisk) {
-                        if (!walletdb.WriteArcTx(txid, *pArcTxPt, false)) {
-                            LogPrintf("SetBestChain(): Failed to write ArchiveTxPoint, aborting atomic write\n");
-                            return false;
-                        }
-                        arcTxPointCount++;
-                    } else {
+                    const uint256 recordHash = SavedRecordHash(*pArcTxPt, false);
+                    if (recordHash == pArcTxPt->hashSavedRecord) {
                         arcTxPointSkipCount++;
+                        continue;
                     }
+                    if (!walletdb.WriteArcTx(txid, *pArcTxPt, false)) {
+                        LogPrintf("SetBestChain(): Failed to write ArchiveTxPoint, aborting atomic write\n");
+                        return false;
+                    }
+                    savedArcTxs.emplace_back(pArcTxPt, recordHash);
+                    arcTxPointCount++;
                 }
 
                 for (map<uint256, SaplingOutPoint>::iterator it = mapArcSaplingOutPoints.begin(); it != mapArcSaplingOutPoints.end(); ++it)
                 {
                     uint256 nullifier = (*it).first;
-                    SaplingOutPoint* op = &(*it).second;
-
-                    if (op->writeToDisk) {
-                    // Write all archived sapling outpoint
-                        if (!walletdb.WriteArcSaplingOp(nullifier, *op, false)) {
-                            LogPrintf("SetBestChain(): Failed to write Archive Sapling Outpoint, aborting atomic write\n");
-                            return false;
-                        }
-                        arcSaplingOutPointCount++;
-                    } else {
+                    const SaplingOutPoint& op = (*it).second;
+                    const uint256 recordHash = SavedRecordHash(op, false);
+                    if (IsSavedRecord(mapArcSaplingOutPointsSaved, nullifier, recordHash)) {
                         arcSaplingOutPointSkipCount++;
+                        continue;
                     }
-
+                    if (!walletdb.WriteArcSaplingOp(nullifier, op, false)) {
+                        LogPrintf("SetBestChain(): Failed to write Archive Sapling Outpoint, aborting atomic write\n");
+                        return false;
+                    }
+                    savedArcSaplingOutPoints.emplace_back(nullifier, recordHash);
+                    arcSaplingOutPointCount++;
                 }
 
                 for (map<uint256, IronwoodOutPoint>::iterator it = mapArcIronwoodOutPoints.begin(); it != mapArcIronwoodOutPoints.end(); ++it)
                 {
                     uint256 nullifier = (*it).first;
-                    IronwoodOutPoint* op = &(*it).second;
-
-                    if (op->writeToDisk) {
-                    // Write all archived sapling outpoint
-                        if (!walletdb.WriteArcIronwoodOp(nullifier, *op, false)) {
-                            LogPrintf("SetBestChain(): Failed to write Archive Ironwood Outpoint, aborting atomic write\n");
-                            return false;
-                        }
-                        arcIronwoodOutPointCount++;
-                    } else {
+                    const IronwoodOutPoint& op = (*it).second;
+                    const uint256 recordHash = SavedRecordHash(op, false);
+                    if (IsSavedRecord(mapArcIronwoodOutPointsSaved, nullifier, recordHash)) {
                         arcIronwoodOutPointSkipCount++;
+                        continue;
                     }
-
+                    if (!walletdb.WriteArcIronwoodOp(nullifier, op, false)) {
+                        LogPrintf("SetBestChain(): Failed to write Archive Ironwood Outpoint, aborting atomic write\n");
+                        return false;
+                    }
+                    savedArcIronwoodOutPoints.emplace_back(nullifier, recordHash);
+                    arcIronwoodOutPointCount++;
                 }
 
                 for (auto& ivkItem : mapUnsavedSaplingIncomingViewingKeys) {
@@ -1319,7 +1348,7 @@ protected:
                     // Internal addresses are re-derived from the FVK on load; skip persisting.
                     if (scope == KeyScope::Internal) continue;
 
-                    // Write all archived sapling outpoint
+                    // Write all unsaved Sapling Payment Addresses
                     if (!walletdb.WriteSaplingPaymentAddress(ivk, addr)) {
                         LogPrintf("SetBestChain(): Failed to write unsaved Sapling Payment address, aborting atomic write\n");
                         return false;
@@ -1332,7 +1361,7 @@ protected:
                     const auto& ivk = ivkItem.second.first;
                     const auto& scope = ivkItem.second.second;
 
-                    // Write all archived ironwood outpoint
+                    // Write all unsaved Ironwood Payment Addresses
                     if (!walletdb.WriteIronwoodPaymentAddress(ivk, addr, scope)) {
                         LogPrintf("SetBestChain(): Failed to write unsaved Ironwood Payment address, aborting atomic write\n");
                         return false;
@@ -1348,6 +1377,11 @@ protected:
                 LogPrintf("SetBestChain(): Attempting to SetBestChain while crypted.\n");
                 if (!IsLocked()) {
                     for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
+                        const uint256 recordHash = SavedRecordHash(wtxItem.second, true);
+                        if (recordHash == wtxItem.second.hashSavedRecord) {
+                            txSkippedCount++;
+                            continue;
+                        }
                         CWalletTx wtx = wtxItem.second;
                         uint256 txid = wtx.GetHash();
 
@@ -1365,6 +1399,7 @@ protected:
                             LogPrintf("SetBestChain(): Failed to write crypted CWalletTx, aborting atomic write\n");
                             return false;
                         }
+                        savedTxs.emplace_back(&wtxItem.second, recordHash);
                         txCount++;
                     }
 
@@ -1374,7 +1409,12 @@ protected:
                         uint256 txid = (*it).first;
                         ArchiveTxPoint* pArcTxPt = &(*it).second;
 
-                        if (pArcTxPt->writeToDisk) {
+                        {
+                            const uint256 recordHash = SavedRecordHash(*pArcTxPt, true);
+                            if (recordHash == pArcTxPt->hashSavedRecord) {
+                                arcTxPointSkipCount++;
+                                continue;
+                            }
                             std::vector<unsigned char> vchCryptedSecret;
                             uint256 chash = HashWithFP(txid);
                             CKeyingMaterial vchSecret = SerializeForEncryptionInput(txid, *pArcTxPt);
@@ -1391,62 +1431,59 @@ protected:
                                 return false;
                             }
 
+                            savedArcTxs.emplace_back(pArcTxPt, recordHash);
                             arcTxPointCount++;
-                        } else {
-                            arcTxPointSkipCount++;
                         }
                     }
 
                     for (map<uint256, SaplingOutPoint>::iterator it = mapArcSaplingOutPoints.begin(); it != mapArcSaplingOutPoints.end(); ++it)
                     {
                         uint256 nullifier = (*it).first;
-                        SaplingOutPoint* op = &(*it).second;
+                        const SaplingOutPoint& op = (*it).second;
+                        const uint256 recordHash = SavedRecordHash(op, true);
+                        if (IsSavedRecord(mapArcSaplingOutPointsSaved, nullifier, recordHash)) {
+                            arcSaplingOutPointSkipCount++;
+                            continue;
+                        }
 
                         std::vector<unsigned char> vchCryptedSecret;
                         uint256 chash = HashWithFP(nullifier);
-                        CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, *op);
-                        if (op->writeToDisk) {
-                            if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
-                                LogPrintf("SetBestChain(): Failed to encrypt Archive Sapling Outpoint, aborting atomic write\n");
-                                return false;
-                            }
-
-                            // Write all archived sapling outpoint
-                            if (!walletdb.WriteCryptedArcSaplingOp(nullifier, chash, vchCryptedSecret, false)) {
-                                LogPrintf("SetBestChain(): Failed to write Archive Sapling Outpoint, aborting atomic write\n");
-                                return false;
-                            }
-                            arcSaplingOutPointCount++;
-                        } else {
-                            arcSaplingOutPointSkipCount++;
+                        CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, op);
+                        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+                            LogPrintf("SetBestChain(): Failed to encrypt Archive Sapling Outpoint, aborting atomic write\n");
+                            return false;
                         }
-
+                        if (!walletdb.WriteCryptedArcSaplingOp(nullifier, chash, vchCryptedSecret, false)) {
+                            LogPrintf("SetBestChain(): Failed to write Archive Sapling Outpoint, aborting atomic write\n");
+                            return false;
+                        }
+                        savedArcSaplingOutPoints.emplace_back(nullifier, recordHash);
+                        arcSaplingOutPointCount++;
                     }
 
                     for (map<uint256, IronwoodOutPoint>::iterator it = mapArcIronwoodOutPoints.begin(); it != mapArcIronwoodOutPoints.end(); ++it)
                     {
                         uint256 nullifier = (*it).first;
-                        IronwoodOutPoint* op = &(*it).second;
+                        const IronwoodOutPoint& op = (*it).second;
+                        const uint256 recordHash = SavedRecordHash(op, true);
+                        if (IsSavedRecord(mapArcIronwoodOutPointsSaved, nullifier, recordHash)) {
+                            arcIronwoodOutPointSkipCount++;
+                            continue;
+                        }
 
                         std::vector<unsigned char> vchCryptedSecret;
                         uint256 chash = HashWithFP(nullifier);
-                        CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, *op);
-                        if (op->writeToDisk) {
-                            if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
-                                LogPrintf("SetBestChain(): Failed to encrypt Archive Ironwood Outpoint, aborting atomic write\n");
-                                return false;
-                            }
-
-                            // Write all archived ironwood outpoint
-                            if (!walletdb.WriteCryptedArcIronwoodOp(nullifier, chash, vchCryptedSecret, false)) {
-                                LogPrintf("SetBestChain(): Failed to write Archive Ironwood Outpoint, aborting atomic write\n");
-                                return false;
-                            }
-                            arcIronwoodOutPointCount++;
-                        } else {
-                            arcIronwoodOutPointSkipCount++;
+                        CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, op);
+                        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+                            LogPrintf("SetBestChain(): Failed to encrypt Archive Ironwood Outpoint, aborting atomic write\n");
+                            return false;
                         }
-
+                        if (!walletdb.WriteCryptedArcIronwoodOp(nullifier, chash, vchCryptedSecret, false)) {
+                            LogPrintf("SetBestChain(): Failed to write Archive Ironwood Outpoint, aborting atomic write\n");
+                            return false;
+                        }
+                        savedArcIronwoodOutPoints.emplace_back(nullifier, recordHash);
+                        arcIronwoodOutPointCount++;
                     }
 
                     for (auto& ivkItem : mapUnsavedSaplingIncomingViewingKeys) {
@@ -1582,10 +1619,13 @@ protected:
                 return false;
             }
 
-            // These flags describe durable records, not writes merely queued in a transaction.
-            for (auto& item : mapArcTxs) item.second.writeToDisk = false;
-            for (auto& item : mapArcSaplingOutPoints) item.second.writeToDisk = false;
-            for (auto& item : mapArcIronwoodOutPoints) item.second.writeToDisk = false;
+            // The saved-record hashes describe durable records, not writes merely
+            // queued in a transaction.
+            for (const auto& saved : savedTxs) saved.first->hashSavedRecord = saved.second;
+            for (const auto& saved : savedArcTxs) saved.first->hashSavedRecord = saved.second;
+            for (const auto& saved : savedArcSaplingOutPoints) mapArcSaplingOutPointsSaved[saved.first] = saved.second;
+            for (const auto& saved : savedArcIronwoodOutPoints) mapArcIronwoodOutPointsSaved[saved.first] = saved.second;
+            nPendingWalletWrites = 0;
 
             //Clear Unsaved Sapling Addresses after successful TxnCommit
             mapUnsavedSaplingIncomingViewingKeys.clear();
@@ -1596,6 +1636,7 @@ protected:
             //Wallet Stats
             LogPrintf("SetBestChain(): SetBestChain was successful\n");
             LogPrintf("SetBestChain():  %i - Transactions written\n", txCount);
+            LogPrintf("SetBestChain():  %i - Transactions unchanged\n", txSkippedCount);
             LogPrintf("SetBestChain():  %i - Archived Tx Points written\n",arcTxPointCount);
             LogPrintf("SetBestChain():  %i - Archived Points skipped\n", arcTxPointSkipCount);
             LogPrintf("SetBestChain():  %i - Archived Sapling Outpoints written\n", arcSaplingOutPointCount);
@@ -1758,6 +1799,37 @@ public:
 
     std::map<uint256, CWalletTx> mapWallet;
     bool fRunSetBestChain = false;
+    //! Changes made since the last save: transactions added or updated, archive
+    //! records changed and notes repositioned. It only decides when to save; a
+    //! save writes exactly the records whose content differs from what is saved.
+    int64_t nPendingWalletWrites = 0;
+    int64_t nPendingWritesSaveThreshold = WALLET_PENDING_WRITES_SAVE;
+
+    //! Whether enough changes are waiting that the wallet should be saved now.
+    bool SaveDueToPendingWrites() const;
+    //! Whether the record saved under key has the given saved-record hash.
+    static bool IsSavedRecord(const std::map<uint256, uint256>& saved, const uint256& key, const uint256& recordHash)
+    {
+        std::map<uint256, uint256>::const_iterator it = saved.find(key);
+        return it != saved.end() && it->second == recordHash;
+    }
+    //! Drop every wallet transaction, archive transaction and archive outpoint
+    //! held in memory, with the nullifier, spend and address maps built from
+    //! them, for a rescan to rebuild. Used once the stored records are erased.
+    void ClearWalletTransactions();
+
+    //! Identifies a record's saved content. Every saved transaction, archive
+    //! transaction and archive outpoint is written only when this differs from
+    //! the hash of its record as last saved. The form it is stored in is part of
+    //! it, so a plaintext record in an encrypted wallet is written again, and
+    //! encrypted (which also erases the plaintext record).
+    template <typename T>
+    static uint256 SavedRecordHash(const T& record, bool fCrypted)
+    {
+        CHashWriter ss(SER_DISK, CLIENT_VERSION);
+        ss << static_cast<uint8_t>(fCrypted ? 1 : 0) << record;
+        return ss.GetHash();
+    }
 
     int64_t nOrderPosNext;
 
@@ -2177,7 +2249,81 @@ public:
          std::vector<std::optional<SproutWitness>>& witnesses,
          uint256 &final_anchor);
     void ReorderWalletTransactions(std::map<std::pair<int,int>, CWalletTx*> &mapSorted, int64_t &maxOrderPos);
+    // Number the transactions densely in block order, saving changed positions
+    // at once. Throws std::runtime_error if they cannot be saved.
     void UpdateWalletTransactionOrder(std::map<std::pair<int,int>, CWalletTx*> &mapSorted);
+
+protected:
+    // The work of UpdateWalletTransactionOrder. getWalletDB() returns the
+    // database to write to, and is called only when there is something to write.
+    template <typename GetWalletDB>
+    void UpdateWalletTransactionOrderINTERNAL(std::map<std::pair<int,int>, CWalletTx*>& mapSorted, GetWalletDB getWalletDB)
+    {
+        AssertLockHeld(cs_main);
+        AssertLockHeld(cs_wallet);
+        // Keep the encryption state stable while the records are written.
+        LOCK(cs_KeyStore);
+        const bool fCrypted = IsCrypted();
+        const bool fWritable = fFileBacked && !(fCrypted && IsLocked());
+
+        int64_t nOrderPos = 0;
+        int nWaiting = 0;
+        std::vector<CWalletTx*> vMoved;
+        for (const auto& [key, pwtx] : mapSorted) {
+            const int64_t position = ++nOrderPos;
+            if (pwtx->nOrderPos == position) {
+                continue;
+            }
+            // Hashed before the position changes: a match means the record
+            // differs from what is saved in nothing else.
+            if (fWritable && SavedRecordHash(*pwtx, fCrypted) == pwtx->hashSavedRecord) {
+                vMoved.push_back(pwtx);
+            } else {
+                ++nWaiting;
+                ++nPendingWalletWrites;
+            }
+            pwtx->nOrderPos = position;
+        }
+
+        const bool fCounterChanged = nOrderPosNext != nOrderPos + 1;
+        nOrderPosNext = nOrderPos + 1;
+        LogPrint("deletetx", "Reorder Tx - %i transactions, %i positions saved now, %i waiting for the next save, next position %i\n",
+            (int)mapSorted.size(), (int)vMoved.size(), nWaiting, nOrderPosNext);
+
+        // Positions written with other changes go with the next wallet save,
+        // and so does the counter: saved now, it could run ahead of positions
+        // still waiting to be saved.
+        if (!fWritable || nWaiting > 0) {
+            fRunSetBestChain = fRunSetBestChain || nWaiting > 0 || fCounterChanged;
+        }
+        if (!fWritable || (vMoved.empty() && (!fCounterChanged || nWaiting > 0))) {
+            return;
+        }
+
+        auto& walletdb = getWalletDB();
+        for (CWalletTx* pwtx : vMoved) {
+            const uint256 txid = pwtx->GetHash();
+            const uint256 recordHash = SavedRecordHash(*pwtx, fCrypted);
+            if (fCrypted) {
+                std::vector<unsigned char> vchCryptedSecret;
+                const uint256 chash = HashWithFP(txid);
+                CKeyingMaterial vchSecret = SerializeForEncryptionInput(txid, *pwtx);
+                if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret) ||
+                    !walletdb.WriteCryptedTx(txid, chash, vchCryptedSecret, true)) {
+                    throw std::runtime_error("Unable to save the wallet's transaction order");
+                }
+            } else if (!walletdb.WriteTx(txid, *pwtx, true)) {
+                throw std::runtime_error("Unable to save the wallet's transaction order");
+            }
+            pwtx->hashSavedRecord = recordHash;
+        }
+        // Saved after every position it follows.
+        if (fCounterChanged && nWaiting == 0 && !walletdb.WriteOrderPosNext(nOrderPosNext)) {
+            throw std::runtime_error("Unable to save the wallet's next transaction position");
+        }
+    }
+
+public:
     bool DeleteTransactions(std::vector<uint256> &removeTxs, std::vector<uint256> &removeArcTxs, bool fRescan = false);
     bool DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan = false);
     bool initalizeArcTx();

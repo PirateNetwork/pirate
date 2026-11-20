@@ -3263,8 +3263,11 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
         // Don't flush during startup.
         nLastSetChain = nNow;
     }
+    // Also save early once enough changes are waiting, so no single save grows
+    // past what one database transaction can write.
     if (++nSetChainUpdates >= WITNESS_WRITE_UPDATES ||
-            nLastSetChain + (int64_t)WITNESS_WRITE_INTERVAL * 1000000 < nNow || fRunSetBestChain) {
+            nLastSetChain + (int64_t)WITNESS_WRITE_INTERVAL * 1000000 < nNow || fRunSetBestChain ||
+            SaveDueToPendingWrites()) {
         nLastSetChain = nNow;
         nSetChainUpdates = 0;
 
@@ -4550,56 +4553,6 @@ void CWallet::LoadArcTxs(const uint256& wtxid, const ArchiveTxPoint& arcTxPt)
 }
 
 /**
- * @brief Add transaction to archive with RPC-based key extraction
- * @param wtxid The wallet transaction ID to archive
- * @param arcTxPt[in,out] Archive transaction point to populate with key data
- * 
- * Archives a transaction by extracting and storing its viewing keys and address
- * information. This function:
- * - Retrieves transaction data via RPC interface
- * - Extracts Sapling and Ironwood viewing keys (incoming and outgoing)
- * - Updates the address-to-transaction mapping for efficient lookups
- * - Marks the archive point for disk persistence
- * 
- * This is used for transactions that need to be archived while preserving
- * essential metadata for future transaction analysis and address tracking.
- */
-void CWallet::AddToArcTxs(const uint256& wtxid, ArchiveTxPoint& arcTxPt)
-{
-    mapArcTxs[wtxid] = arcTxPt;
-
-    uint256 txid = wtxid;
-    RpcArcTransaction arcTx;
-
-    getRpcArcTx(txid, arcTx, true, true);
-
-    arcTxPt.saplingIvks = arcTx.saplingIvks;
-    arcTxPt.saplingOvks = arcTx.saplingOvks;
-    arcTxPt.ironwoodIvks = arcTx.ironwoodIvks;
-    arcTxPt.ironwoodOvks = arcTx.ironwoodOvks;
-    arcTxPt.writeToDisk = true;
-    mapArcTxs[wtxid] = arcTxPt;
-
-    //Update Address txid map
-    for (auto it = arcTx.addresses.begin(); it != arcTx.addresses.end(); ++it) {
-        std::string addr = *it;
-
-        std::set<uint256> txids;
-        std::map<std::string, std::set<uint256>>::iterator ait;
-
-        ait = mapAddressTxids.find(addr);
-        if (ait != mapAddressTxids.end()) {
-            txids = ait->second;
-        }
-
-        txids.insert(txid);
-
-        mapAddressTxids[addr] = txids;
-
-    }
-}
-
-/**
  * @brief Add wallet transaction to archive with direct key extraction
  * @param wtx The wallet transaction to archive
  * @param txHeight The block height where this transaction was confirmed
@@ -4617,6 +4570,10 @@ void CWallet::AddToArcTxs(const uint256& wtxid, ArchiveTxPoint& arcTxPt)
  */
 void CWallet::AddToArcTxs(const CWalletTx& wtx, int txHeight, ArchiveTxPoint& arcTxPt)
 {
+    // The saved-record hash belongs to the record stored under this id.
+    std::map<uint256, ArchiveTxPoint>::const_iterator saved = mapArcTxs.find(wtx.GetHash());
+    arcTxPt.hashSavedRecord = saved != mapArcTxs.end() ? saved->second.hashSavedRecord : uint256();
+    ++nPendingWalletWrites;
     mapArcTxs[wtx.GetHash()] = arcTxPt;
 
     CWalletTx tx = wtx;
@@ -4629,7 +4586,6 @@ void CWallet::AddToArcTxs(const CWalletTx& wtx, int txHeight, ArchiveTxPoint& ar
     arcTxPt.saplingOvks = arcTx.saplingOvks;
     arcTxPt.ironwoodIvks = arcTx.ironwoodIvks;
     arcTxPt.ironwoodOvks = arcTx.ironwoodOvks;
-    arcTxPt.writeToDisk = true;
     mapArcTxs[wtx.GetHash()] = arcTxPt;
 
     //Update Address txid map
@@ -4690,6 +4646,85 @@ void CWallet::AddToArcSaplingOutPoints(const uint256& nullifier, const SaplingOu
 void CWallet::AddToArcIronwoodOutPoints(const uint256& nullifier, const IronwoodOutPoint& op)
 {
     mapArcIronwoodOutPoints[nullifier] = op;
+}
+
+/**
+ * @brief Map a Sapling nullifier to its note in the archive
+ * @param nullifier The Sapling nullifier
+ * @param op The note it spends
+ *
+ * Whether the record is saved again is decided by its saved-record hash when
+ * the wallet is saved; a new or changed mapping only counts as a pending change.
+ */
+void CWallet::UpdateArcSaplingOutPoint(const uint256& nullifier, SaplingOutPoint op)
+{
+    std::map<uint256, SaplingOutPoint>::const_iterator it = mapArcSaplingOutPoints.find(nullifier);
+    if (it != mapArcSaplingOutPoints.end() && it->second == op) {
+        return;
+    }
+    mapArcSaplingOutPoints[nullifier] = op;
+    ++nPendingWalletWrites;
+}
+
+/**
+ * @brief Map an Ironwood nullifier to its note in the archive
+ * @param nullifier The Ironwood nullifier
+ * @param op The note it spends
+ *
+ * As UpdateArcSaplingOutPoint.
+ */
+void CWallet::UpdateArcIronwoodOutPoint(const uint256& nullifier, IronwoodOutPoint op)
+{
+    std::map<uint256, IronwoodOutPoint>::const_iterator it = mapArcIronwoodOutPoints.find(nullifier);
+    if (it != mapArcIronwoodOutPoints.end() && it->second == op) {
+        return;
+    }
+    mapArcIronwoodOutPoints[nullifier] = op;
+    ++nPendingWalletWrites;
+}
+
+/**
+ * @brief Whether enough changes are waiting that the wallet should be saved now
+ *
+ * A save writes every changed record in one database transaction, and the lock
+ * table caps how many records that can be. Saving once this many changes are
+ * waiting keeps each save well below the cap, however large the wallet is or
+ * however long it has been since the last save.
+ */
+bool CWallet::SaveDueToPendingWrites() const
+{
+    AssertLockHeld(cs_wallet);
+    const int64_t pending = nPendingWalletWrites +
+        static_cast<int64_t>(mapUnsavedSaplingIncomingViewingKeys.size() + mapUnsavedIronwoodIncomingViewingKeys.size());
+    return pending >= nPendingWritesSaveThreshold;
+}
+
+/**
+ * @brief Drop every wallet transaction and archive record held in memory
+ *
+ * For when the stored transaction and archive records have been erased for a
+ * rescan to rebuild. Nothing is left to write back, so the rebuilt wallet is
+ * saved as the rescan finds it, a bounded amount at a time.
+ */
+void CWallet::ClearWalletTransactions()
+{
+    AssertLockHeld(cs_wallet);
+    mapWallet.clear();
+    mapTxSpends.clear();
+    mapTxSproutNullifiers.clear();
+    mapTxSaplingNullifiers.clear();
+    mapTxIronwoodNullifiers.clear();
+    mapSproutNullifiersToNotes.clear();
+    mapSaplingNullifiersToNotes.clear();
+    mapIronwoodNullifiersToNotes.clear();
+    mapArcTxs.clear();
+    mapArcJSOutPoints.clear();
+    mapArcSaplingOutPoints.clear();
+    mapArcSaplingOutPointsSaved.clear();
+    mapArcIronwoodOutPoints.clear();
+    mapArcIronwoodOutPointsSaved.clear();
+    mapAddressTxids.clear();
+    nPendingWalletWrites = 0;
 }
 
 /**
@@ -5038,6 +5073,9 @@ bool CWallet::ValidateSaplingWalletTrackedPositions(const CBlockIndex* pindex, b
                 LogPrint("saplingwallet", "Sapling Wallet Validation failed, rebuilding witnesses\n");
                 return finishValidation(false);
             }
+            if (item.second.getPosition() != position) {
+                ++nPendingWalletWrites;
+            }
             item.second.setPosition(position);
         }
         UpdateSaplingNullifierNoteMapWithTx(pwtx);
@@ -5188,6 +5226,9 @@ bool CWallet::ValidateIronwoodWalletTrackedPositions(const CBlockIndex* pindex, 
                 position != positionCheck) {
                 LogPrint("ironwoodwallet", "Ironwood Wallet Validation failed, rebuilding witnesses\n");
                 return finishValidation(false);
+            }
+            if (item.second.getPosition() != position) {
+                ++nPendingWalletWrites;
             }
             item.second.setPosition(position);
         }
@@ -5998,6 +6039,8 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 LogPrintf("Writing Encrypted CWalletTx failed!!!\n");
                 return false;
             }
+            // Each record is committed as it is written.
+            (*it).second.hashSavedRecord = SavedRecordHash(wtx, true);
         }
 
         //Encrypt All wallet archived transactions
@@ -6018,6 +6061,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 LogPrintf("Writing Encrypted ArchiveTxPoint failed!!!\n");
                 return false;
             }
+            (*it).second.hashSavedRecord = SavedRecordHash(arcTxPt, true);
         }
 
         for (map<uint256, SaplingOutPoint>::iterator it = mapArcSaplingOutPoints.begin(); it != mapArcSaplingOutPoints.end(); ++it) {
@@ -6038,7 +6082,29 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 LogPrintf("Writing Archive Sapling Outpoint failed!!!\n");
                 return false;
             }
+            mapArcSaplingOutPointsSaved[nullifier] = SavedRecordHash(op, true);
+        }
 
+        // Encrypt all archived Ironwood outpoints. Writing the encrypted record
+        // erases the plaintext one.
+        for (map<uint256, IronwoodOutPoint>::iterator it = mapArcIronwoodOutPoints.begin(); it != mapArcIronwoodOutPoints.end(); ++it) {
+            uint256 nullifier = (*it).first;
+            IronwoodOutPoint op = (*it).second;
+
+            std::vector<unsigned char> vchCryptedSecret;
+            uint256 chash = HashWithFP(nullifier);
+            CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, op);
+
+            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+                LogPrintf("Encrypting Archive Ironwood Outpoint failed!!!\n");
+                return false;
+            }
+
+            if (!pwalletdbEncryption->WriteCryptedArcIronwoodOp(nullifier, chash, vchCryptedSecret, true)) {
+                LogPrintf("Writing Archive Ironwood Outpoint failed!!!\n");
+                return false;
+            }
+            mapArcIronwoodOutPointsSaved[nullifier] = SavedRecordHash(op, true);
         }
 
         //Encrypt Transparent Keys
@@ -6573,25 +6639,17 @@ void CWallet::UpdateNullifierNoteMapWithTx(const CWalletTx& wtx)
 
         for (const mapSaplingNoteData_t::value_type& item : wtx.mapSaplingNoteData) {
             if (item.second.nullifier) {
-                SaplingOutPoint op = item.first;
-
-                //Write Changes to disk on newt wallet flush
-                op.writeToDisk = true;
-
+                const SaplingOutPoint& op = item.first;
                 mapSaplingNullifiersToNotes[*item.second.nullifier] = op;
-                mapArcSaplingOutPoints[*item.second.nullifier] = op;
+                UpdateArcSaplingOutPoint(*item.second.nullifier, op);
             }
         }
 
         for (const mapIronwoodNoteData_t::value_type& item : wtx.mapIronwoodNoteData) {
             if (item.second.nullifier) {
-                IronwoodOutPoint op = item.first;
-
-                //Write Changes to disk on newt wallet flush
-                op.writeToDisk = true;
-
+                const IronwoodOutPoint& op = item.first;
                 mapIronwoodNullifiersToNotes[*item.second.nullifier] = op;
-                mapArcIronwoodOutPoints[*item.second.nullifier] = op;
+                UpdateArcIronwoodOutPoint(*item.second.nullifier, op);
             }
         }
     }
@@ -6679,9 +6737,6 @@ void CWallet::UpdateSaplingNullifierNoteMapWithTx(CWalletTx* wtx) {
         SaplingOutPoint op = item.first;
         SaplingNoteData nd = item.second;
 
-        //Write Changes to Disk on next wallet flush
-        op.writeToDisk = true;
-
         if (nd.getPosition() == std::nullopt) {
             // If there are no witnesses, erase the nullifier and associated mapping.
             if (item.second.nullifier) {
@@ -6726,7 +6781,10 @@ void CWallet::UpdateSaplingNullifierNoteMapWithTx(CWalletTx* wtx) {
                 
                 uint256 nullifier = optNullifier.value();
                 mapSaplingNullifiersToNotes[nullifier] = op;
-                mapArcSaplingOutPoints[nullifier] = op;
+                UpdateArcSaplingOutPoint(nullifier, op);
+                if (item.second.nullifier != nullifier) {
+                    ++nPendingWalletWrites;
+                }
                 item.second.nullifier = nullifier;
             }
         }
@@ -6761,9 +6819,6 @@ void CWallet::UpdateIronwoodNullifierNoteMapWithTx(CWalletTx* wtx) {
        IronwoodOutPoint op = item.first;
        IronwoodNoteData nd = item.second;
 
-       //Write Changes to Disk on next wallet flush
-       op.writeToDisk = true;
-
        if (nd.getPosition() == std::nullopt) {
            // If there are no witnesses, erase the nullifier and associated mapping.
            if (item.second.nullifier) {
@@ -6797,7 +6852,10 @@ void CWallet::UpdateIronwoodNullifierNoteMapWithTx(CWalletTx* wtx) {
                
                uint256 nullifier = optNullifier.value();
                mapIronwoodNullifiersToNotes[nullifier] = op;
-               mapArcIronwoodOutPoints[nullifier] = op;
+               UpdateArcIronwoodOutPoint(nullifier, op);
+               if (item.second.nullifier != nullifier) {
+                   ++nPendingWalletWrites;
+               }
                item.second.nullifier = nullifier;
            }
        }
@@ -6883,7 +6941,11 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletD
         bool fInsertedNew = ret.second;
         if (fInsertedNew) {
             wtx.nOrderPos = IncOrderPosNext(pwalletdb);
+            // A copy of a transaction erased from the wallet may carry the hash of
+            // a record that no longer exists. A new entry is written regardless.
+            wtx.hashSavedRecord.SetNull();
         }
+        ++nPendingWalletWrites;
 
         //Set Transaction Time
         wtx.nTimeReceived = GetTime();
@@ -9501,54 +9563,49 @@ void CWallet::ReorderWalletTransactions(std::map<std::pair<int,int>, CWalletTx*>
 
         // Use find() to avoid double lookup
         auto blockIt = mapBlockIndex.find(wtx.hashBlock);
-        if (blockIt != mapBlockIndex.end()) {
-            mapSorted.emplace(std::make_pair(blockIt->second->nHeight, wtx.nIndex), &wtx);
-        } else {
-            mapSorted.emplace(std::make_pair(maxSortNumber++, 0), &wtx);
+        if (blockIt != mapBlockIndex.end() &&
+            mapSorted.emplace(std::make_pair(blockIt->second->nHeight, wtx.nIndex), &wtx).second) {
+            continue;
         }
+        // Unconfirmed, or sharing its block position with another wallet
+        // transaction (one left with a stale block after a reorg, or a block
+        // above the tip). Place it after every block, on a key of its own:
+        // a transaction left out of the map keeps an old position, which can
+        // duplicate one assigned here.
+        while (!mapSorted.emplace(std::make_pair(maxSortNumber++, 0), &wtx).second) {}
     }
 }
 
 /**
- * @brief Update wallet transaction order positions from sorted map
- * @param mapSorted Map of sorted transactions by block height and index
- * @param resetOrder If true, reset all positions starting from 0; if false, preserve existing positions where possible
- * 
- * Updates the nOrderPos values for wallet transactions based on a pre-sorted map
- * to maintain proper chronological ordering. This function is called after
- * ReorderWalletTransactions() to apply the new ordering to the wallet.
- * 
- * The function:
- * - Assigns new order positions based on the sorted map
- * - Optionally resets all positions to start from 0
- * - Updates both in-memory and database storage
- * - Only modifies transactions whose positions have changed
- * - Updates the next available order position counter
- * 
- * Requires both cs_main and cs_wallet locks for thread safety.
+ * @brief Number the wallet's transactions in block order and save the new positions
+ * @param mapSorted The wallet's transactions, sorted by block height and index
+ * @throws std::runtime_error if the new positions cannot be saved
+ *
+ * Run at startup and when a rescan completes, the only times transactions are
+ * out of block order: in between, new transactions arrive in block order and
+ * take the next position, and deleting leaves gaps without changing the order.
+ *
+ * Positions run densely from 1 in block order. Numbering them again shifts
+ * every transaction after one that was added or deleted, which can be most of
+ * the wallet, so each record whose position changes is written here at once,
+ * on its own, rather than all together in the next wallet save.
+ *
+ * Only a record that matches what is saved, apart from its position, is written
+ * here; it then differs from what is saved in nothing but its display order. A
+ * record with other changes waiting keeps them for the next wallet save, which
+ * writes its new position with them, and the counter of the next position to
+ * give out waits with it. While an encrypted wallet is locked, nothing can be
+ * written, so every new position waits for that save.
  */
 void CWallet::UpdateWalletTransactionOrder(std::map<std::pair<int,int>, CWalletTx*> &mapSorted) {
-    AssertLockHeld(cs_main);
-    AssertLockHeld(cs_wallet);
-
-   int64_t nOrderPos = 0;
-   bool changed = false;
-
-   // Update transaction positions in single pass
-   // Note: mapSorted contains pointers to transactions already in mapWallet,
-   // so modifying pwtx->nOrderPos directly updates mapWallet
-   for (const auto& [key, pwtx] : mapSorted) {
-       const int64_t position = ++nOrderPos;
-       changed |= pwtx->nOrderPos != position;
-       pwtx->nOrderPos = position;
-   }
-
-  //Update Next Wallet Tx Position
-  changed |= nOrderPosNext != nOrderPos + 1;
-  nOrderPosNext = nOrderPos + 1;
-  // Persist compacted positions and their counter together in the next snapshot.
-  fRunSetBestChain = fRunSetBestChain || changed;
-  LogPrint("deletetx","Reorder Tx - Total Transactions Reordered %i, Next Position %i\n ", (int)mapSorted.size(), nOrderPosNext);
+    // Open the database only once there is something to write.
+    std::unique_ptr<CWalletDB> walletdb;
+    UpdateWalletTransactionOrderINTERNAL(mapSorted, [&]() -> CWalletDB& {
+        if (!walletdb) {
+            walletdb.reset(new CWalletDB(strWalletFile));
+        }
+        return *walletdb;
+    });
 }
 
 /**
@@ -9640,7 +9697,7 @@ bool CWallet::DeleteTransactions(std::vector<uint256> &removeTxs, std::vector<ui
  * - Identifies transactions older than the deletion threshold
  * - Moves old transactions to archive storage before deletion
  * - Maintains accounting entries and essential transaction data
- * - Reorders remaining transactions to maintain consistency
+ * - Leaves the positions of the remaining transactions as they are
  * - Optionally triggers wallet rescan to rebuild state
  * 
  * Used for automatic wallet maintenance to prevent excessive database growth.
@@ -9675,13 +9732,14 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
         }
         //delete transactions
 
-        //Sort Transactions by block and block index
+        // Sort the transactions by block and index in block. Their saved
+        // positions are left as they are: deleting leaves gaps but keeps them
+        // in order, and they are numbered again at startup and after a rescan.
         int64_t maxOrderPos = 0;
         std::map<std::pair<int,int>, CWalletTx*> mapSorted;
         ReorderWalletTransactions(mapSorted, maxOrderPos);
-        UpdateWalletTransactionOrder(mapSorted);
         auto reorderTime = GetTime();
-        LogPrint("deletetx","Delete Tx - Time to Reorder %s\n", DateTimeStrFormat("%H:%M:%S", reorderTime-startTime));
+        LogPrint("deletetx","Delete Tx - Time to Sort %s\n", DateTimeStrFormat("%H:%M:%S", reorderTime-startTime));
 
         //Process Transactions in sorted order
         int txConflictCount = 0;
@@ -10058,19 +10116,16 @@ bool CWallet::initalizeArcTx() {
             }
         }
 
-        ArchiveTxPoint arcTx;
+        // Keep the block position the archive already holds; only the keys are
+        // derived again here.
+        std::map<uint256, ArchiveTxPoint>::const_iterator archived = mapArcTxs.find(wtxid);
+        ArchiveTxPoint arcTx = archived != mapArcTxs.end() ?
+            ArchiveTxPoint(archived->second.hashBlock, archived->second.nIndex) : ArchiveTxPoint();
         AddToArcTxs(wtx, txHeight, arcTx);
     }
 
     LogPrintf("initalizeArcTx - complete: %d txs, sapling initialized=%d failed=%d, ironwood initialized=%d failed=%d\n",
         txTotal, saplingInitialized, saplingFailed, ironwoodInitialized, ironwoodFailed);
-
-    for (map<uint256, ArchiveTxPoint>::iterator it = mapArcTxs.begin(); it != mapArcTxs.end(); it++) {
-        //Add to mapAddressTxids the Archived that are no longer in the wallet
-        if (!it->second.writeToDisk) {
-            AddToArcTxs(it->first, it->second);
-        }
-    }
 
   return true;
 
@@ -10253,6 +10308,19 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
                 IncrementSaplingWallet(pindex, &block, true);
                 IncrementIronwoodWallet(pindex, &block, true);
 
+                // Once enough has been found, save it with the position at this
+                // block, which both trees and every transaction found have reached.
+                // No single save then grows past what one database transaction can
+                // write, and a restart resumes the scan from here.
+                if (!ShutdownRequested() && SaveDueToPendingWrites()) {
+                    const CBlockLocator progressBlock = chainActive.GetLocator(pindex);
+                    if (!SetBestChain(progressBlock, pindex->nHeight)) {
+                        throw std::runtime_error("Unable to save the wallet rescan progress");
+                    }
+                    currentBlock = progressBlock;
+                    chainHeight = pindex->nHeight;
+                }
+
                 pindex = chainActive.Next(pindex);
 
             }
@@ -10269,15 +10337,27 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
 
                 while (DeleteWalletTransactions(chainActive.Tip(), true)) {}
 
+                // Transactions the scan found were numbered as they were found.
+                // Number the ones the cleanup kept in block order. Each matches
+                // what was just saved, so its new position is written at once;
+                // anything else waiting goes with the save below.
+                {
+                    int64_t maxOrderPos = 0;
+                    std::map<std::pair<int,int>, CWalletTx*> mapSorted;
+                    ReorderWalletTransactions(mapSorted, maxOrderPos);
+                    UpdateWalletTransactionOrder(mapSorted);
+                }
+
                 if (!SetBestChain(completedBlock, completedHeight)) {
                     throw std::runtime_error("Unable to save the rescanned wallet after cleanup");
                 }
                 currentBlock = completedBlock;
                 chainHeight = completedHeight;
             } else {
-                // Keep the starting locator written above. Restart must revisit blocks
-                // whose transactions or witnesses have not finished scanning.
-                LogPrintf("Wallet rescan interrupted; retaining its starting locator\n");
+                // Keep the last position saved - the starting one, or the last
+                // block saved part way through. Restart must revisit blocks whose
+                // transactions or witnesses have not finished scanning.
+                LogPrintf("Wallet rescan interrupted; retaining the last saved position (height %d)\n", chainHeight);
             }
 
             if (LockOnFinish && IsCrypted()) {

@@ -870,6 +870,160 @@ TEST_F(WalletScanTest, FailedLoadTimeIronwoodRebuildReportsTheCauseAndKeepsTheSa
     ExpectFailedLoadTimeRebuildKeepsTheSavedTrees(wallet, receiptTxids.back(), "Ironwood");
 }
 
+// A block normally saves the wallet only every so many blocks or minutes. Once
+// enough changes are waiting it saves at the next block instead, so no save
+// grows past what one database transaction can write.
+TEST_F(WalletScanTest, ChainTipSavesOnceEnoughChangesAreWaiting)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(6);
+    CBlock fifth, sixth;
+    ASSERT_TRUE(ReadBlockFromDisk(fifth, chainActive[5], 1));
+    ASSERT_TRUE(ReadBlockFromDisk(sixth, chainActive[6], 1));
+    CBlockIndex* fifthIndex = chainActive[5];
+    CBlockIndex* tip = chainActive.Tip();
+    chainActive.SetTip(chainActive[4]);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Tip(), true, true, false, true), 0);
+    const uint256 savedHash = chainActive.Tip()->GetBlockHash();
+    ASSERT_EQ(savedHash, SavedBestBlock());
+    ASSERT_FALSE(wallet->fRunSetBestChain);
+
+    // Too few changes waiting: the block is processed but not saved.
+    wallet->nPendingWalletWrites = wallet->nPendingWritesSaveThreshold - 1;
+    chainActive.SetTip(fifthIndex);
+    wallet->ChainTip(fifthIndex, &fifth, true);
+    EXPECT_EQ(5, wallet->chainHeight);
+    EXPECT_EQ(savedHash, SavedBestBlock());
+
+    wallet->nPendingWalletWrites = wallet->nPendingWritesSaveThreshold;
+    chainActive.SetTip(tip);
+    wallet->ChainTip(tip, &sixth, true);
+    EXPECT_EQ(tip->GetBlockHash(), SavedBestBlock());
+    EXPECT_EQ(0, wallet->nPendingWalletWrites);
+    EXPECT_TRUE(uiMessages.empty());
+}
+
+// Stores a transaction record that cannot be read.
+class UnreadableRecordDB : public CWalletDB
+{
+public:
+    explicit UnreadableRecordDB(const std::string& file) : CWalletDB(file) {}
+    bool WriteUnreadableTransaction(const uint256& hash)
+    {
+        return Write(std::make_pair(std::string("tx"), hash), std::vector<unsigned char>{1, 2, 3});
+    }
+};
+
+// A record that cannot be read clears the wallet's transactions at load, and
+// the rescan that follows finds them all again and saves them.
+TEST_F(WalletScanTest, RescanRebuildsTheWalletClearedByAnUnreadableRecord)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(5);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, false, true), 0);
+    ASSERT_EQ(1u, wallet->mapWallet.count(receiptTxids.front()));
+    ASSERT_EQ(1u, wallet->mapWallet.count(receiptTxids.back()));
+    ASSERT_TRUE(UnreadableRecordDB(wallet->strWalletFile).WriteUnreadableTransaction(GetRandHash()));
+
+    const bool hadRescan = mapArgs.count("-rescan") != 0;
+    ScanTestWallet reopened(wallet->strWalletFile);
+    bool firstRun;
+    reopened.LoadWallet(firstRun);
+    const bool rescanRequested = GetBoolArg("-rescan", false);
+    if (!hadRescan) mapArgs.erase("-rescan");
+    ASSERT_TRUE(rescanRequested);
+    ASSERT_TRUE(reopened.mapWallet.empty());
+
+    {
+        LOCK(reopened.cs_wallet);
+        ASSERT_GE(reopened.ScanForWalletTransactions(chainActive.Genesis(), true, true, false, true), 0);
+        EXPECT_EQ(1u, reopened.mapWallet.count(receiptTxids.front()));
+        EXPECT_EQ(1u, reopened.mapWallet.count(receiptTxids.back()));
+        EXPECT_EQ(1u, reopened.mapArcTxs.count(receiptTxids.front()));
+    }
+
+    ScanTestWallet restarted(wallet->strWalletFile);
+    ASSERT_EQ(DB_LOAD_OK, restarted.LoadWallet(firstRun));
+    EXPECT_EQ(1u, restarted.mapWallet.count(receiptTxids.front()));
+    EXPECT_EQ(1u, restarted.mapWallet.count(receiptTxids.back()));
+}
+
+// Transactions a rescan finds are numbered as they are found. When the rescan
+// completes, they are numbered in block order, and the new positions are saved.
+TEST_F(WalletScanTest, CompletedRescanNumbersTransactionsInBlockOrder)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(5);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, false, true), 0);
+    const uint256 first = receiptTxids.front();
+    const uint256 last = receiptTxids.back();
+
+    // As if the later receipt had been found first.
+    wallet->mapWallet.at(first).nOrderPos = 9;
+    wallet->mapWallet.at(last).nOrderPos = 4;
+    ASSERT_TRUE(wallet->SetBestChain(chainActive.GetLocator(), chainActive.Height()));
+
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Tip(), true, true, false, false), 0);
+    EXPECT_EQ(1, wallet->mapWallet.at(first).nOrderPos);
+    EXPECT_EQ(2, wallet->mapWallet.at(last).nOrderPos);
+    EXPECT_EQ(3, wallet->nOrderPosNext);
+
+    ScanTestWallet reopened(wallet->strWalletFile);
+    bool firstRun;
+    ASSERT_EQ(DB_LOAD_OK, reopened.LoadWallet(firstRun));
+    EXPECT_EQ(1, reopened.mapWallet.at(first).nOrderPos);
+    EXPECT_EQ(2, reopened.mapWallet.at(last).nOrderPos);
+}
+
+// The archive check at every startup derives each archived transaction's keys
+// again. It keeps the block position the archive holds, so an archive record
+// saved with it is unchanged and is not written again at the next save.
+TEST_F(WalletScanTest, StartupArchiveCheckKeepsArchivedBlockPositions)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(5);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, false, true), 0);
+    const uint256 receipt = receiptTxids.front();
+    ASSERT_EQ(1u, wallet->mapArcTxs.count(receipt));
+    const ArchiveTxPoint before = wallet->mapArcTxs.at(receipt);
+    ASSERT_EQ(chainActive[1]->GetBlockHash(), before.hashBlock);
+    ASSERT_EQ(CWallet::SavedRecordHash(before, false), before.hashSavedRecord);
+
+    ASSERT_TRUE(wallet->initalizeArcTx());
+    const ArchiveTxPoint& after = wallet->mapArcTxs.at(receipt);
+    EXPECT_EQ(before.hashBlock, after.hashBlock);
+    EXPECT_EQ(before.nIndex, after.nIndex);
+    EXPECT_EQ(CWallet::SavedRecordHash(after, false), after.hashSavedRecord);
+}
+
+// A rescan that finds many transactions saves what it has found as it goes,
+// with the position at the block it has just finished, rather than only at the
+// end. A rescan that then fails resumes from the last block it saved.
+TEST_F(WalletScanTest, RescanSavesItsProgressOnceEnoughChangesAreWaiting)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(5);
+    wallet->nPendingWritesSaveThreshold = 1;
+    chainActive[3]->nStatus &= ~BLOCK_HAVE_DATA;
+    chainActive[3]->nFile = -1;
+
+    // The receipt in block 1 is saved with the position at block 1, before the
+    // scan fails on block 3.
+    EXPECT_LT(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, false, true), 0);
+    EXPECT_EQ(chainActive[1]->GetBlockHash(), SavedBestBlock());
+    EXPECT_EQ(1, wallet->chainHeight);
+    ExpectModalWalletErrorBeforeShutdown();
+
+    ScanTestWallet reopened(wallet->strWalletFile);
+    bool firstRun;
+    ASSERT_EQ(DB_LOAD_OK, reopened.LoadWallet(firstRun));
+    EXPECT_EQ(1u, reopened.mapWallet.count(receiptTxids.front()));
+    EXPECT_EQ(0u, reopened.mapWallet.count(receiptTxids.back()));
+    // Neither saved tree is ahead of the saved position.
+    EXPECT_LE(reopened.SaplingCheckpoint(), 1);
+    EXPECT_LE(reopened.IronwoodCheckpoint(), 1);
+}
+
 // Unlocking saves the wallet's pending state, and a lock landing between the
 // unlock and the save made the save find the wallet locked and report a disk
 // failure, shutting the node down. CCryptoKeyStore::Unlock announces the change

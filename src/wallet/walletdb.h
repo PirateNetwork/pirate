@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2013 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -479,6 +480,13 @@ public:
     bool fNeedZapAndRescan;
     int nFileVersion;
     std::vector<uint256> vWalletUpgrade;
+    // Records loaded from plaintext form into an encrypted wallet, by
+    // transaction id or nullifier, to be rewritten encrypted. An encrypted
+    // wallet is unlocked before its records are read, so its state is known.
+    std::vector<uint256> vPlaintextTxs;
+    std::vector<uint256> vPlaintextArcTxs;
+    std::vector<uint256> vPlaintextArcSaplingOps;
+    std::vector<uint256> vPlaintextArcIronwoodOps;
 
     CWalletScanState() {
         nKeys = nCKeys = nKeyMeta = 0;

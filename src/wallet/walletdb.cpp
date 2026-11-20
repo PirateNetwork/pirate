@@ -1229,9 +1229,17 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 uint256 hash;
                 CWalletTx wtx;
 
+                // Record what the stored record holds, so a save rewrites the
+                // transaction only once it changes. Hash it as this version would
+                // write it: the note data records the writer's version, which
+                // reading ignores, so the stored bytes differ after every upgrade.
                 if (strType == "tx") {
                     ssKey >> hash;
                     ssValue >> wtx;
+                    wtx.hashSavedRecord = CWallet::SavedRecordHash(wtx, false);
+                    if (pwallet->IsCrypted()) {
+                        wss.vPlaintextTxs.push_back(hash);
+                    }
                     LogPrint("walletdb","Deserializing TX %s\n", hash.ToString());
                 } else {
                     uint256 chash;
@@ -1245,6 +1253,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                         LogPrintf("Loading Error %s - %s\n", strType, strErr);
                         return false;
                     }
+                    wtx.hashSavedRecord = CWallet::SavedRecordHash(wtx, true);
                 }
 
                 CValidationState state;
@@ -1307,6 +1316,10 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                     if (strType == "arctx") {
                         ssKey >> txid;
                         ssValue >> arcTxPt;
+                        arcTxPt.hashSavedRecord = CWallet::SavedRecordHash(arcTxPt, false);
+                        if (pwallet->IsCrypted()) {
+                            wss.vPlaintextArcTxs.push_back(txid);
+                        }
                     } else {
                         uint256 chash;
                         ssKey >> chash;
@@ -1319,6 +1332,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                             LogPrintf("Loading Error %s - %s\n", strType, strErr);
                             return false;
                         }
+                        arcTxPt.hashSavedRecord = CWallet::SavedRecordHash(arcTxPt, true);
                     }
 
                     wss.nArcTx++;
@@ -1355,6 +1369,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                         }
                     }
 
+                    // Record what the stored record holds, in the form it is stored in.
+                    pwallet->mapArcSaplingOutPointsSaved[nullifier] = CWallet::SavedRecordHash(op, strType == "carczsop");
+                    if (strType == "arczsop" && pwallet->IsCrypted()) {
+                        wss.vPlaintextArcSaplingOps.push_back(nullifier);
+                    }
                     pwallet->AddToArcSaplingOutPoints(nullifier, op);
                 }
                 catch (...) {
@@ -1387,6 +1406,10 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                         }
                     }
 
+                    pwallet->mapArcIronwoodOutPointsSaved[nullifier] = CWallet::SavedRecordHash(op, strType == "carcironop");
+                    if (strType == "arcironop" && pwallet->IsCrypted()) {
+                        wss.vPlaintextArcIronwoodOps.push_back(nullifier);
+                    }
                     pwallet->AddToArcIronwoodOutPoints(nullifier, op);
                 }
                 catch (...) {
@@ -2702,6 +2725,37 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             LogPrintf("Warning: ZapWalletTx returned error %d during deserialization recovery\n", (int)zapErr);
         SoftSetBoolArg("-rescan", true);
         fNoncriticalErrors = false; // treat as recoverable; rescan will rebuild
+        // Drop what was loaded as well; the rescan rebuilds all of it.
+        pwallet->ClearWalletTransactions();
+        wss.vWalletUpgrade.clear();
+    } else if (pwallet->IsCrypted()) {
+        // Plaintext records left in an encrypted wallet are written again,
+        // encrypted, which erases the plaintext records. One can sit beside the
+        // encrypted record of the same transaction, which loads after it.
+        for (const uint256& hash : wss.vPlaintextTxs) {
+            auto it = pwallet->mapWallet.find(hash);
+            if (it != pwallet->mapWallet.end()) {
+                it->second.hashSavedRecord.SetNull();
+                ++pwallet->nPendingWalletWrites;
+            }
+        }
+        for (const uint256& txid : wss.vPlaintextArcTxs) {
+            auto it = pwallet->mapArcTxs.find(txid);
+            if (it != pwallet->mapArcTxs.end()) {
+                it->second.hashSavedRecord.SetNull();
+                ++pwallet->nPendingWalletWrites;
+            }
+        }
+        for (const uint256& nullifier : wss.vPlaintextArcSaplingOps) {
+            if (pwallet->mapArcSaplingOutPointsSaved.erase(nullifier) > 0) {
+                ++pwallet->nPendingWalletWrites;
+            }
+        }
+        for (const uint256& nullifier : wss.vPlaintextArcIronwoodOps) {
+            if (pwallet->mapArcIronwoodOutPointsSaved.erase(nullifier) > 0) {
+                ++pwallet->nPendingWalletWrites;
+            }
+        }
     }
 
     // Offline (cold storage) mode loads no block database to re-add the real
@@ -2931,12 +2985,12 @@ DBErrors CWalletDB::ZapWalletTx(CWallet* pwallet, vector<CWalletTx>& vWtx)
 
     // erase each crypted archive Nullier SaplingOutput set
     BOOST_FOREACH (uint256& arcNullifier, vCArcSaplingNullifier) {
-        if (!EraseCryptedArcIronwoodOp(arcNullifier))
+        if (!EraseCryptedArcSaplingOp(arcNullifier))
             return DB_CORRUPT;
     }
     // erase each archive Nullier IronwoodOutput set
     BOOST_FOREACH (uint256& arcNullifier, vArcIronwoodNullifier) {
-        if (!EraseArcSaplingOp(arcNullifier))
+        if (!EraseArcIronwoodOp(arcNullifier))
             return DB_CORRUPT;
     }
 
@@ -2945,6 +2999,12 @@ DBErrors CWalletDB::ZapWalletTx(CWallet* pwallet, vector<CWalletTx>& vWtx)
         if (!EraseCryptedArcIronwoodOp(arcNullifier))
             return DB_CORRUPT;
     }
+
+    // With the transactions gone, the wallet has to be rebuilt by a rescan.
+    // An empty saved position makes the next start rescan from the start, even
+    // if this one stops before its own rescan has saved a position.
+    if (!WriteBestBlock(CBlockLocator()))
+        return DB_CORRUPT;
     return DB_LOAD_OK;
 }
 

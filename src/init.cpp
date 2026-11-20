@@ -2896,11 +2896,26 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 int64_t maxOrderPos = 0;
                 std::map<std::pair<int,int>, CWalletTx*> mapSorted;
                 pwalletMain->ReorderWalletTransactions(mapSorted, maxOrderPos);
-                pwalletMain->UpdateWalletTransactionOrder(mapSorted);
+                try {
+                    pwalletMain->UpdateWalletTransactionOrder(mapSorted);
+                } catch (const std::exception& e) {
+                    return InitError(strprintf(_("Unable to save the wallet's transaction order: %s. Check disk space and debug.log."), e.what()));
+                }
             }
         }
 
-        if (clearWitnessCaches || GetBoolArg("-rescan", false) || !fInitializeArcTx || useBootstrap || zapTransactions)
+        // An empty saved position means the wallet's transactions were cleared
+        // to be rebuilt by a rescan, which this start must carry out in full.
+        CBlockLocator savedLocator;
+        bool fHaveSavedLocator = false;
+        {
+            CWalletDB walletdb(strWalletFile);
+            fHaveSavedLocator = walletdb.ReadBestBlock(savedLocator);
+        }
+        const bool fWalletCleared = fHaveSavedLocator && savedLocator.vHave.empty();
+
+        if (clearWitnessCaches || GetBoolArg("-rescan", false) || !fInitializeArcTx || useBootstrap || zapTransactions ||
+            fWalletCleared)
         {
             pindexRescan = chainActive.Genesis();
             pwalletMain->nBirthday = 0;
@@ -2920,10 +2935,8 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
         else
         {
-            CWalletDB walletdb(strWalletFile);
-            CBlockLocator locator;
-            if (walletdb.ReadBestBlock(locator))
-                pindexRescan = FindForkInGlobalIndex(chainActive, locator);
+            if (fHaveSavedLocator)
+                pindexRescan = FindForkInGlobalIndex(chainActive, savedLocator);
             else
                 pindexRescan = chainActive.Genesis();
         }

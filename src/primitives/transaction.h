@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -345,11 +346,8 @@ public:
 class SaplingOutPoint : public BaseOutPoint
 {
 public:
-    // In-Memory Only
-    bool writeToDisk = true;
-
-    SaplingOutPoint() : BaseOutPoint() { writeToDisk = true; };
-    SaplingOutPoint(uint256 hashIn, uint32_t nIn) : BaseOutPoint(hashIn, nIn) { writeToDisk = true; };
+    SaplingOutPoint() : BaseOutPoint() {};
+    SaplingOutPoint(uint256 hashIn, uint32_t nIn) : BaseOutPoint(hashIn, nIn) {};
     std::string ToString() const;
 };
 
@@ -358,9 +356,6 @@ public:
 class IronwoodOutPoint : public BaseOutPoint
 {
 public:
-    // In-Memory Only
-    bool writeToDisk = true;
-
     IronwoodOutPoint() : BaseOutPoint() {};
     IronwoodOutPoint(uint256 hashIn, uint32_t nIn) : BaseOutPoint(hashIn, nIn) {};
     std::string ToString() const;
@@ -378,14 +373,16 @@ public:
     std::set<libzcash::IronwoodOutgoingViewingKey> ironwoodOvks;
 
     // In-Memory Only
-    bool writeToDisk = true;
+    // Hash of this record as last saved, in the form it is stored in. Null when
+    // the saved record is unknown. It describes the record stored under this
+    // transaction id, so replacing the entry must carry it over.
+    uint256 hashSavedRecord;
 
     ArchiveTxPoint() { SetNull(); }
     ArchiveTxPoint(uint256 hashIn, int nIn)
     {
         hashBlock = hashIn;
         nIndex = nIn;
-        writeToDisk = true;
     }
     ArchiveTxPoint(uint256 hashIn, int nIn, std::set<libzcash::SaplingIncomingViewingKey> nSaplingIvks, std::set<uint256> nSaplingOvks, std::set<libzcash::IronwoodIncomingViewingKey> nIronwoodIvks, std::set<libzcash::IronwoodOutgoingViewingKey> nIronwoodOvks)
     {
@@ -395,7 +392,6 @@ public:
         saplingOvks = nSaplingOvks;
         ironwoodIvks = nIronwoodIvks;
         ironwoodOvks = nIronwoodOvks;
-        writeToDisk = true;
     }
 
     ADD_SERIALIZE_METHODS;
@@ -419,7 +415,7 @@ public:
         saplingOvks.clear();
         ironwoodIvks.clear();
         ironwoodOvks.clear();
-        writeToDisk = true;
+        hashSavedRecord.SetNull();
     }
     bool IsNull() const { return (hashBlock.IsNull() && nIndex == -1 && saplingIvks.size() == 0 && saplingOvks.size() == 0 && ironwoodIvks.size() == 0 && ironwoodOvks.size() == 0); }
 };
