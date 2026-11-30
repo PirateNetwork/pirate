@@ -33,6 +33,7 @@
 #include "utiltime.h"
 
 #include <list>
+#include <set>
 #include <stdint.h>
 #include <string>
 #include <utility>
@@ -287,6 +288,26 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+
+    //! Marks an encrypted wallet whose records, other than the spending keys
+    //! and the HD seed, are all under the operational key.
+    bool ReadOperationalKeyMigrated();
+    bool WriteOperationalKeyMigrated();
+    //! The keys of every record of the given types: (type, hash) for records
+    //! keyed by a hash, the type for single records, and the index of each
+    //! encrypted key pool entry.
+    bool ListEncryptedRecords(
+        const std::set<std::string>& setHashKeyedTypes,
+        const std::set<std::string>& setSingleTypes,
+        std::vector<std::pair<std::string, uint256>>& vHashKeyed,
+        std::vector<std::string>& vSingle,
+        std::vector<int64_t>& vPool);
+    //! An encrypted record keyed by (type, hash), holding the ciphertext.
+    bool ReadEncryptedRecord(const std::string& strType, const uint256& chash, std::vector<unsigned char>& vchCryptedSecret);
+    bool WriteEncryptedRecord(const std::string& strType, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret);
+    //! An encrypted record keyed by its type, holding (hash, ciphertext).
+    bool ReadEncryptedRecord(const std::string& strType, std::pair<uint256, std::vector<unsigned char>>& value);
+    bool WriteEncryptedRecord(const std::string& strType, const std::pair<uint256, std::vector<unsigned char>>& value);
 
     bool ReadAccount(const std::string& strAccount, CAccount& account);
     bool WriteAccount(const std::string& strAccount, const CAccount& account);

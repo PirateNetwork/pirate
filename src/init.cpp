@@ -2406,6 +2406,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             }
             else
                 strErrors << _("Error loading wallet.dat") << "\n";
+
+            // A wallet that did not load must not be scanned or saved: either
+            // would write over it what little was loaded.
+            if (nLoadWalletRet != DB_NONCRITICAL_ERROR)
+                return InitError(strErrors.str());
         }
 
         // The wallet is now unlocked (via GUI splash, openwallet RPC, etc.) and fully
@@ -2441,6 +2446,14 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 }
                 if (!pwalletMain->MigrateDestDataToEncrypted()) {
                     LogPrintf("Warning: could not migrate destination data to encrypted storage.\n");
+                }
+                // Once per wallet: move the records from the master key to the
+                // operational key, so they can be saved while the wallet is locked.
+                if (!pwalletMain->MigrateToOperationalKey()) {
+                    LogPrintf("Warning: could not move the wallet records to the operational key. Retrying on the next start.\n");
+                }
+                if (!pwalletMain->MigrateAddressBookToEncrypted()) {
+                    LogPrintf("Warning: could not encrypt address book entries stored in plaintext.\n");
                 }
             }
         }
@@ -2522,9 +2535,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                   strErrors << _("Wallet needed to be rewritten: restart Pirate to complete") << "\n";
                   LogPrintf("%s", strErrors.str());
                   return InitError(strErrors.str());
-              } else if (nReloadWalletRet != DB_LOAD_OK) {
+              } else if (nReloadWalletRet != DB_LOAD_OK && nReloadWalletRet != DB_NONCRITICAL_ERROR) {
                   strErrors << _("Error loading wallet.dat after arc tx zap") << "\n";
               }
+              // A wallet that did not load must not be scanned or saved. A
+              // non-critical error leaves the wallet usable, as on the first load.
+              if (nReloadWalletRet != DB_LOAD_OK && nReloadWalletRet != DB_NONCRITICAL_ERROR)
+                  return InitError(strErrors.str());
 
             } else {
                 //Wallet loaded ok and Transaction archive validated true

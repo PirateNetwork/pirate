@@ -1,4 +1,5 @@
 // Copyright (c) 2009-2013 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -19,10 +20,13 @@
 
 #include "crypter.h"
 
+#include "crypto/hmac_sha256.h"
+#include "random.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "streams.h"
 #include "util.h"
+#include "util/strencodings.h"
 
 #include <boost/foreach.hpp>
 #include <openssl/aes.h>
@@ -193,6 +197,47 @@ static bool DecryptSecret(const CKeyingMaterial& vMasterKey, const std::vector<u
     return cKeyCrypter.Decrypt(vchCiphertext, *((CKeyingMaterial*)&vchPlaintext));
 }
 
+// A record under the operational key is stored as a random IV, the AES-256-CBC
+// ciphertext, then an HMAC-SHA256 tag over the format version, the record's type
+// and hash, the IV and the ciphertext. Checking the tag tells such a record apart
+// from one still under the master key, which has no tag, and rejects a record
+// that was altered or copied from another entry, of the same type or another.
+static const size_t WALLET_DATA_IV_SIZE = AES_BLOCK_SIZE;
+static const size_t WALLET_DATA_TAG_SIZE = CHMAC_SHA256::OUTPUT_SIZE;
+static const unsigned char WALLET_DATA_FORMAT_VERSION = 1;
+
+static void DeriveLabeledKey(const unsigned char* key, size_t nKeyLen, const std::string& label, CKeyingMaterial& keyOut)
+{
+    CHMAC_SHA256 hmac(key, nKeyLen);
+    hmac.Write((const unsigned char*)label.data(), label.size());
+    keyOut.resize(CHMAC_SHA256::OUTPUT_SIZE);
+    hmac.Finalize(keyOut.data());
+}
+
+static std::vector<unsigned char> WalletDataTag(
+    const CKeyingMaterial& vMacKey,
+    const std::string& strRecordType,
+    const uint256& chash,
+    const unsigned char* pIV,
+    const unsigned char* pCiphertext,
+    size_t nCiphertextLen)
+{
+    // Record types are short names; the length keeps type and hash apart.
+    assert(strRecordType.size() <= 0xff);
+    const unsigned char nTypeLen = (unsigned char)strRecordType.size();
+
+    std::vector<unsigned char> vchTag(WALLET_DATA_TAG_SIZE);
+    CHMAC_SHA256 hmac(vMacKey.data(), vMacKey.size());
+    hmac.Write(&WALLET_DATA_FORMAT_VERSION, 1);
+    hmac.Write(&nTypeLen, 1);
+    hmac.Write((const unsigned char*)strRecordType.data(), strRecordType.size());
+    hmac.Write(chash.begin(), chash.size());
+    hmac.Write(pIV, WALLET_DATA_IV_SIZE);
+    hmac.Write(pCiphertext, nCiphertextLen);
+    hmac.Finalize(vchTag.data());
+    return vchTag;
+}
+
 static bool DecryptHDSeed(
     const CKeyingMaterial& vMasterKey,
     const std::vector<unsigned char>& vchCryptedSecret,
@@ -281,23 +326,6 @@ static bool DecryptIronwoodSpendingKey(const CKeyingMaterial& vMasterKey,
     return extfvk.fvk.GetFingerprint() == fvkFinger;
 }
 
-static bool DecryptSaplingExtendedFullViewingKey(const CKeyingMaterial& vMasterKey,
-                                                 const std::vector<unsigned char>& vchCryptedSecret,
-                                                 const uint256& extfvkFinger,
-                                                 libzcash::SaplingExtendedFullViewingKey& extfvk)
-{
-    CKeyingMaterial vchSecret;
-    if (!DecryptSecret(vMasterKey, vchCryptedSecret, extfvkFinger, vchSecret))
-        return false;
-
-    if (vchSecret.size() != SAPLING_ZIP32_XFVK_SIZE)
-        return false;
-
-    CSecureDataStream ss(vchSecret, SER_NETWORK, PROTOCOL_VERSION);
-    ss >> extfvk;
-    return extfvk.fvk.GetFingerprint() == extfvkFinger;
-}
-
 bool CCryptoKeyStore::SetCrypted()
 {
     LOCK(cs_KeyStore);
@@ -370,6 +398,8 @@ bool CCryptoKeyStore::OpenWallet(const CKeyingMaterial& vMasterKeyIn)
         return false;
     }
 
+    SetOperationalKey(seed);
+
     // Set the single encrypted seed in memory
     cryptedHDSeed = std::make_pair(seedFp, vchCryptedSecret);
 
@@ -391,8 +421,8 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn)
 
         bool keyPass = false;
         bool keyFail = false;
+        HDSeed seed;
         if (!cryptedHDSeed.first.IsNull()) {
-            HDSeed seed;
             if (!DecryptHDSeed(vMasterKeyIn, cryptedHDSeed.second, cryptedHDSeed.first, seed)) {
                 keyFail = true;
             } else {
@@ -459,6 +489,9 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn)
             return false;
         vMasterKey = vMasterKeyIn;
         fDecryptionThoroughlyChecked = true;
+        if (!seed.IsNull()) {
+            SetOperationalKey(seed);
+        }
     }
     NotifyStatusChanged(this);
     return true;
@@ -646,17 +679,7 @@ bool CCryptoKeyStore::EncryptSerializedSecret(
     if (IsLocked()) {
         return false;
     }
-    return EncryptSerializedSecret(vMasterKey, vchSecret, chash, vchCryptedSecret);
-}
-
-bool CCryptoKeyStore::EncryptSerializedSecret(
-    CKeyingMaterial& vMasterKeyIn,
-    const CKeyingMaterial& vchSecret,
-    const uint256 chash,
-    std::vector<unsigned char>& vchCryptedSecret)
-{
-    LOCK(cs_KeyStore);
-    return EncryptSecret(vMasterKeyIn, vchSecret, chash, vchCryptedSecret);
+    return EncryptSecret(vMasterKey, vchSecret, chash, vchCryptedSecret);
 }
 
 bool CCryptoKeyStore::DecryptSerializedSecret(
@@ -673,6 +696,84 @@ bool CCryptoKeyStore::DecryptSerializedSecret(
         return false;
     }
 
+    return DecryptSecret(vMasterKey, vchCryptedSecret, chash, vchSecret);
+}
+
+void CCryptoKeyStore::SetOperationalKey(const HDSeed& seed)
+{
+    RawHDSeed rawSeed = seed.RawSeed();
+    CKeyingMaterial vOperationalKey;
+    DeriveLabeledKey(rawSeed.data(), rawSeed.size(), "pirate-wallet-operational-key", vOperationalKey);
+
+    LOCK(cs_KeyStore);
+    DeriveLabeledKey(vOperationalKey.data(), vOperationalKey.size(), "pirate-wallet-record-encryption", vOperationalEncKey);
+    DeriveLabeledKey(vOperationalKey.data(), vOperationalKey.size(), "pirate-wallet-record-authentication", vOperationalMacKey);
+}
+
+bool CCryptoKeyStore::EncryptWalletDataSecret(
+    const std::string& strRecordType,
+    const CKeyingMaterial& vchSecret,
+    const uint256 chash,
+    std::vector<unsigned char>& vchCryptedSecret)
+{
+    LOCK(cs_KeyStore);
+    if (!IsCrypted() || vOperationalEncKey.empty()) {
+        return false;
+    }
+
+    std::vector<unsigned char> vchIV(WALLET_CRYPTO_KEY_SIZE, 0);
+    GetRandBytes(vchIV.data(), WALLET_DATA_IV_SIZE);
+
+    CCrypter crypter;
+    std::vector<unsigned char> vchCiphertext;
+    if (!crypter.SetKey(vOperationalEncKey, vchIV) || !crypter.Encrypt(vchSecret, vchCiphertext)) {
+        return false;
+    }
+
+    std::vector<unsigned char> vchTag = WalletDataTag(vOperationalMacKey, strRecordType, chash, vchIV.data(), vchCiphertext.data(), vchCiphertext.size());
+
+    vchCryptedSecret.clear();
+    vchCryptedSecret.reserve(WALLET_DATA_IV_SIZE + vchCiphertext.size() + WALLET_DATA_TAG_SIZE);
+    vchCryptedSecret.insert(vchCryptedSecret.end(), vchIV.begin(), vchIV.begin() + WALLET_DATA_IV_SIZE);
+    vchCryptedSecret.insert(vchCryptedSecret.end(), vchCiphertext.begin(), vchCiphertext.end());
+    vchCryptedSecret.insert(vchCryptedSecret.end(), vchTag.begin(), vchTag.end());
+    return true;
+}
+
+bool CCryptoKeyStore::DecryptWalletDataSecret(
+    const std::string& strRecordType,
+    const std::vector<unsigned char>& vchCryptedSecret,
+    const uint256 chash,
+    CKeyingMaterial& vchSecret)
+{
+    LOCK(cs_KeyStore);
+    if (!IsCrypted()) {
+        return false;
+    }
+
+    if (!vOperationalEncKey.empty() &&
+        vchCryptedSecret.size() >= WALLET_DATA_IV_SIZE + AES_BLOCK_SIZE + WALLET_DATA_TAG_SIZE) {
+        const unsigned char* pIV = vchCryptedSecret.data();
+        const unsigned char* pCiphertext = pIV + WALLET_DATA_IV_SIZE;
+        size_t nCiphertextLen = vchCryptedSecret.size() - WALLET_DATA_IV_SIZE - WALLET_DATA_TAG_SIZE;
+
+        std::vector<unsigned char> vchTag = WalletDataTag(vOperationalMacKey, strRecordType, chash, pIV, pCiphertext, nCiphertextLen);
+        std::vector<unsigned char> vchStoredTag(pCiphertext + nCiphertextLen, pCiphertext + nCiphertextLen + WALLET_DATA_TAG_SIZE);
+        if (TimingResistantEqual(vchTag, vchStoredTag)) {
+            std::vector<unsigned char> vchIV(WALLET_CRYPTO_KEY_SIZE, 0);
+            std::copy(pIV, pIV + WALLET_DATA_IV_SIZE, vchIV.begin());
+            std::vector<unsigned char> vchCiphertext(pCiphertext, pCiphertext + nCiphertextLen);
+
+            CCrypter crypter;
+            return crypter.SetKey(vOperationalEncKey, vchIV) && crypter.Decrypt(vchCiphertext, vchSecret);
+        }
+    }
+
+    // A record written before the operational key existed is still under the
+    // master key, which is only held while the wallet is unlocked.
+    if (vMasterKey.empty()) {
+        return false;
+    }
     return DecryptSecret(vMasterKey, vchCryptedSecret, chash, vchSecret);
 }
 

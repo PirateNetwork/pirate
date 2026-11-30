@@ -1,4 +1,5 @@
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -148,6 +149,16 @@ private:
 
     CKeyingMaterial vMasterKey;
 
+    //! The operational key encrypts every wallet record except the spending
+    //! keys and the HD seed, which stay under the master key. It is derived
+    //! from the HD seed when the wallet is opened or unlocked, so it only
+    //! exists once the passphrase has been given. It is never written to disk
+    //! and is kept through Lock(), so a locked wallet can still save its
+    //! transactions, addresses and witness trees. Held as separate encryption
+    //! and authentication keys.
+    CKeyingMaterial vOperationalEncKey;
+    CKeyingMaterial vOperationalMacKey;
+
     //! if fUseCrypto is true, mapKeys, mapSproutSpendingKeys, and mapSaplingSpendingKeys must be empty
     //! if fUseCrypto is false, vMasterKey must be empty
     bool fUseCrypto;
@@ -157,6 +168,9 @@ private:
 
 protected:
     bool SetCrypted();
+
+    //! Derive the operational key from the HD seed.
+    void SetOperationalKey(const HDSeed& seed);
 
     bool UnlockUnchecked(const CKeyingMaterial& vMasterKeyIn);
     bool OpenWallet(const CKeyingMaterial& vMasterKeyIn);
@@ -190,6 +204,16 @@ public:
     }
 
     bool Lock();
+
+    //! True when the wallet is encrypted but has no operational key yet, so
+    //! its records can be neither written nor read.
+    bool IsWalletDataLocked() const
+    {
+        if (!IsCrypted())
+            return false;
+        LOCK(cs_KeyStore);
+        return vOperationalEncKey.empty();
+    }
 
     bool SetHDSeed(const HDSeed& seed);
     bool SetCryptedHDSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret);
@@ -259,12 +283,22 @@ public:
         const CKeyingMaterial& vchSecret,
         const uint256 chash,
         std::vector<unsigned char>& vchCryptedSecret);
-    bool EncryptSerializedSecret(
-        CKeyingMaterial& vMasterKeyIn,
+    bool DecryptSerializedSecret(
+        const std::vector<unsigned char>& vchCryptedSecret,
+        const uint256 chash,
+        CKeyingMaterial& vchSecret);
+
+    //! Encrypt a wallet record of the given type under the operational key.
+    bool EncryptWalletDataSecret(
+        const std::string& strRecordType,
         const CKeyingMaterial& vchSecret,
         const uint256 chash,
         std::vector<unsigned char>& vchCryptedSecret);
-    bool DecryptSerializedSecret(
+    //! Decrypt a wallet record of the given type under the operational key or,
+    //! for a record written before the operational key existed, under the
+    //! master key.
+    bool DecryptWalletDataSecret(
+        const std::string& strRecordType,
         const std::vector<unsigned char>& vchCryptedSecret,
         const uint256 chash,
         CKeyingMaterial& vchSecret);

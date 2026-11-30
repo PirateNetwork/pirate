@@ -1024,78 +1024,53 @@ TEST_F(WalletScanTest, RescanSavesItsProgressOnceEnoughChangesAreWaiting)
     EXPECT_LE(reopened.IronwoodCheckpoint(), 1);
 }
 
-// Unlocking saves the wallet's pending state, and a lock landing between the
-// unlock and the save made the save find the wallet locked and report a disk
-// failure, shutting the node down. CCryptoKeyStore::Unlock announces the change
-// after releasing its own hold on cs_KeyStore, which is exactly that window, so
-// lock the wallet from another thread there - as the GUI does, from its own
-// thread - and give the lock time to land. It must wait until the unlock and
-// its save are done.
-TEST_F(WalletScanTest, LockRacingUnlockIsNotReportedAsASaveFailure)
+// An encrypted wallet keeps saving while it is locked: its records go under the
+// operational key, which locking leaves in place. A block that arrives while it
+// is locked is saved as it would be unlocked, and the wallet stays locked.
+TEST_F(WalletScanTest, LockedWalletSavesNewBlocks)
 {
     SecureString passphrase;
     passphrase.reserve(100);
-    passphrase = "lock race";
+    passphrase = "locked saves";
+
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(6);
+    CBlock sixth;
+    ASSERT_TRUE(ReadBlockFromDisk(sixth, chainActive[6], 1));
+    CBlockIndex* tip = chainActive.Tip();
+    chainActive.SetTip(chainActive[5]);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Tip(), true, true, false, true), 0);
     {
-        LOCK2(cs_main, wallet->cs_wallet);
-        AddBlocks(4);
-        ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Tip(), true, true, false, true), 0);
-        {
-            ScopedWorkingDirectory workingDirectory(pathTemp);
-            ASSERT_TRUE(workingDirectory.ok);
-            wallet->GenerateNewSeed();
-            ASSERT_TRUE(wallet->EncryptWallet(passphrase));
-        }
-        if (!wallet->IsLocked()) {
-            ASSERT_TRUE(wallet->Lock());
-        }
+        ScopedWorkingDirectory workingDirectory(pathTemp);
+        ASSERT_TRUE(workingDirectory.ok);
+        wallet->GenerateNewSeed();
+        ASSERT_TRUE(wallet->EncryptWallet(passphrase));
     }
+    if (!wallet->IsLocked()) {
+        ASSERT_TRUE(wallet->Lock());
+    }
+    ASSERT_FALSE(wallet->IsWalletDataLocked());
     uiMessages.clear();
-    ASSERT_FALSE(ShutdownRequested());
 
-    // From here the test holds no wallet lock of its own, so the locking thread
-    // waits only on what Unlock itself holds - and the join cannot deadlock.
+    // Ask for a save at this block, as a pending change would.
+    wallet->fRunSetBestChain = true;
+    chainActive.SetTip(tip);
+    wallet->ChainTip(tip, &sixth, true);
 
-    std::thread locker;
-    std::atomic<bool> lockerDone{false};
-    bool injected = false;
-    boost::signals2::scoped_connection hook = wallet->NotifyStatusChanged.connect(
-        [&](CCryptoKeyStore* keystore) {
-            if (injected || keystore->IsLocked()) {
-                return;
-            }
-            injected = true;
-            locker = std::thread([&] {
-                wallet->Lock();
-                lockerDone = true;
-            });
-            for (int i = 0; i < 50 && !lockerDone; i++) {
-                MilliSleep(10);
-            }
-        });
-
-    const bool unlocked = wallet->Unlock(passphrase);
-    if (locker.joinable()) {
-        locker.join();
-    }
-    hook.disconnect();
-
-    ASSERT_TRUE(injected);
-    EXPECT_TRUE(unlocked);
+    EXPECT_EQ(tip->GetBlockHash(), SavedBestBlock());
+    EXPECT_FALSE(wallet->fRunSetBestChain);
+    EXPECT_TRUE(wallet->IsLocked());
     for (const auto& item : uiMessages) {
-        ADD_FAILURE() << "unlock reported a failure: " << item.caption << ": " << item.message;
+        ADD_FAILURE() << "locked save reported a failure: " << item.caption << ": " << item.message;
     }
     EXPECT_FALSE(ShutdownRequested());
-    // The lock still happens - after the save, once the unlock lets it in.
-    EXPECT_TRUE(lockerDone);
-    EXPECT_TRUE(wallet->IsLocked());
 }
 
-// A rescan cannot run on a locked encrypted wallet: it could save neither its
-// restart point nor anything it finds. That is not a disk failure, and must not
-// raise the disk failure dialog and shut the node down. A caller that checks the
-// lock before taking cs_wallet, such as the GUI's rescan, can have the wallet
-// locked in between.
+// A rescan is only started by the wallet's owner: a locked encrypted wallet
+// declines it, even though it could save what the scan finds. That is not a
+// disk failure, and must not raise the disk failure dialog and shut the node
+// down. A caller that checks the lock before taking cs_wallet, such as the
+// GUI's rescan, can have the wallet locked in between.
 TEST_F(WalletScanTest, RescanOfLockedWalletIsDeclinedWithoutASaveFailure)
 {
     LOCK2(cs_main, wallet->cs_wallet);
@@ -1114,6 +1089,7 @@ TEST_F(WalletScanTest, RescanOfLockedWalletIsDeclinedWithoutASaveFailure)
     if (!wallet->IsLocked()) {
         ASSERT_TRUE(wallet->Lock());
     }
+    ASSERT_FALSE(wallet->IsWalletDataLocked());
     const uint256 savedBefore = SavedBestBlock();
     uiMessages.clear();
     progress.clear();
@@ -1127,6 +1103,42 @@ TEST_F(WalletScanTest, RescanOfLockedWalletIsDeclinedWithoutASaveFailure)
     }
     EXPECT_FALSE(ShutdownRequested());
     EXPECT_TRUE(wallet->IsLocked());
+    // Declined before doing anything: nothing was written, and the progress the
+    // GUI sees ends on a failed rescan rather than being left open.
+    EXPECT_EQ(savedBefore, SavedBestBlock());
+    ASSERT_FALSE(progress.empty());
+    EXPECT_EQ("Wallet rescan failed", progress.back().title);
+    EXPECT_EQ(100, progress.back().percent);
+
+    // Unlocked, the same rescan runs.
+    ASSERT_TRUE(wallet->Unlock(passphrase));
+    EXPECT_GE(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, true, false), 0);
+    EXPECT_TRUE(wallet->IsLocked());
+    EXPECT_EQ(chainActive.Tip()->GetBlockHash(), SavedBestBlock());
+}
+
+// An encrypted wallet without its operational key - not yet opened with its
+// passphrase - can save neither a rescan's restart point nor anything it finds,
+// so the rescan is declined. That is not a disk failure, and must not raise the
+// disk failure dialog and shut the node down.
+TEST_F(WalletScanTest, RescanWithoutTheOperationalKeyIsDeclinedWithoutASaveFailure)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    AddBlocks(4);
+    ASSERT_GE(wallet->ScanForWalletTransactions(chainActive.Tip(), true, true, false, true), 0);
+
+    wallet->SetDBCrypted();
+    ASSERT_TRUE(wallet->IsWalletDataLocked());
+    const uint256 savedBefore = SavedBestBlock();
+    uiMessages.clear();
+    progress.clear();
+    ASSERT_FALSE(ShutdownRequested());
+
+    EXPECT_LT(wallet->ScanForWalletTransactions(chainActive.Genesis(), true, true, false, false), 0);
+    for (const auto& item : uiMessages) {
+        ADD_FAILURE() << "declined rescan reported a failure: " << item.caption << ": " << item.message;
+    }
+    EXPECT_FALSE(ShutdownRequested());
     // Declined before doing anything: nothing was written, and the progress the
     // GUI sees ends on a failed rescan rather than being left open.
     EXPECT_EQ(savedBefore, SavedBestBlock());

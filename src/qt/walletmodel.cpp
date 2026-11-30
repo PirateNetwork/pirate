@@ -325,6 +325,15 @@ void WalletModel::importViewingKey (QString strKey) {
         return;
     }
 
+    // Importing starts a rescan, which only an unlocked wallet runs, and the
+    // wallet can have relocked while the import dialog was open.
+    if (wallet->IsCrypted() && wallet->IsLocked()) {
+        msgBox.setText("Encryption Status: Locked");
+        msgBox.setInformativeText("Keys cannot be imported while the wallet is Locked.");
+        msgBox.exec();
+        return;
+    }
+
     auto addResult = std::visit(AddViewingKeyToWallet(wallet), extfvk);
     if (addResult == KeyAlreadyExists || addResult == SpendingKeyExists) {
         msgBox.setInformativeText("Key already exists!!!");

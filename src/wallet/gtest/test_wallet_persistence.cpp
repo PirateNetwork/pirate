@@ -162,7 +162,16 @@ public:
         // Exercise real serialization/encryption without deriving a passphrase
         // key for each injected failure. This wallet contains synthetic data.
         seedEncyptionFP = seed;
+        CKeyingMaterial operationalSeed(seed.begin(), seed.end());
+        SetOperationalKey(HDSeed(operationalSeed));
         return SetCrypted() && UnlockUnchecked(CKeyingMaterial(32, 7));
+    }
+    // Encrypted, but without the operational key, as before its passphrase is
+    // first given.
+    bool EnableTestEncryptionWithoutOperationalKey()
+    {
+        seedEncyptionFP = GetRandHash();
+        return SetCrypted();
     }
     uint256 EncryptionSeed() const { return seedEncyptionFP; }
 
@@ -335,17 +344,37 @@ static std::vector<PersistenceFailure> PersistenceFailures()
 
 INSTANTIATE_TEST_CASE_P(AtomicWrites, WalletPersistenceTest, ::testing::ValuesIn(PersistenceFailures()));
 
-TEST_F(WalletPersistenceTest, LockedEncryptedWalletDefersWithoutPlaintextWritesOrLosingPendingRecords)
+// Locking leaves the operational key in place, so a locked wallet saves.
+TEST_F(WalletPersistenceTest, LockedEncryptedWalletSavesWithoutPlaintextWrites)
 {
     LOCK2(cs_main, wallet->cs_wallet);
     ASSERT_TRUE(wallet->EnableTestEncryption());
+    PersistenceFaultDB database(wallet->strWalletFile);
+    wallet->AdvanceTrees(0);
+    ASSERT_TRUE(wallet->Save(database, CBlockLocator(std::vector<uint256>{GetRandHash()}), 0));
+    wallet->PreparePendingWork();
+    ASSERT_TRUE(wallet->Lock());
+    ASSERT_TRUE(wallet->IsLocked());
+
+    EXPECT_TRUE(wallet->Save(database, CBlockLocator(std::vector<uint256>{GetRandHash()}), 1));
+    EXPECT_TRUE(wallet->Clean());
+    EXPECT_FALSE(wallet->fRunSetBestChain);
+    EXPECT_EQ(1, wallet->walletHeight);
+    EXPECT_EQ(0, database.plaintextWrites);
+    EXPECT_EQ(0, database.aborts);
+}
+
+TEST_F(WalletPersistenceTest, EncryptedWalletWithoutOperationalKeyDefersWithoutPlaintextWritesOrLosingPendingRecords)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
     PersistenceFaultDB database(wallet->strWalletFile);
     const CBlockLocator locator(std::vector<uint256>{GetRandHash()});
     wallet->AdvanceTrees(0);
     ASSERT_TRUE(wallet->Save(database, locator, 0));
     const auto original = database.Snapshot();
+    database.plaintextWrites = 0;
     wallet->PreparePendingWork();
-    ASSERT_TRUE(wallet->Lock());
+    ASSERT_TRUE(wallet->EnableTestEncryptionWithoutOperationalKey());
 
     EXPECT_FALSE(wallet->Save(database, CBlockLocator(std::vector<uint256>{GetRandHash()}), 1));
     EXPECT_TRUE(wallet->Pending());
@@ -453,14 +482,13 @@ TEST_F(WalletPersistenceTest, ArchiveOnlyCleanupRetriesAndErasesTheCorrectStorag
     }
 }
 
-TEST_F(WalletPersistenceTest, NoOpAndLockedCleanupRetainPendingSaveRequests)
+TEST_F(WalletPersistenceTest, NoOpAndUnavailableCleanupRetainPendingSaveRequests)
 {
     LOCK2(cs_main, wallet->cs_wallet);
     wallet->fRunSetBestChain = true;
     EXPECT_FALSE(wallet->DeleteWalletTransactions(nullptr, true));
     EXPECT_TRUE(wallet->fRunSetBestChain);
-    ASSERT_TRUE(wallet->EnableTestEncryption());
-    ASSERT_TRUE(wallet->Lock());
+    ASSERT_TRUE(wallet->EnableTestEncryptionWithoutOperationalKey());
     EXPECT_FALSE(wallet->DeleteWalletTransactions(chainActive.Tip(), true));
     EXPECT_TRUE(wallet->fRunSetBestChain);
 }
@@ -673,7 +701,7 @@ TEST_F(WalletPersistenceTest, CleanupLeavesPositionsAsTheyAre)
     EXPECT_EQ(original, database.Snapshot());
 }
 
-TEST_F(WalletPersistenceTest, ReorderedPositionsInALockedWalletWaitForTheSave)
+TEST_F(WalletPersistenceTest, ReorderedPositionsInALockedWalletAreSavedAtOnce)
 {
     LOCK2(cs_main, wallet->cs_wallet);
     ASSERT_TRUE(wallet->EnableTestEncryption());
@@ -683,6 +711,27 @@ TEST_F(WalletPersistenceTest, ReorderedPositionsInALockedWalletWaitForTheSave)
     PersistenceFaultDB database(wallet->strWalletFile);
     ASSERT_TRUE(wallet->Save(database, CBlockLocator(std::vector<uint256>{GetRandHash()}), 1));
     ASSERT_TRUE(wallet->Lock());
+    wallet->fRunSetBestChain = false;
+
+    std::map<std::pair<int, int>, CWalletTx*> sorted{{{1, 0}, &wallet->mapWallet.at(firstHash)}};
+    wallet->UpdateWalletTransactionOrder(sorted);
+    CWalletTx& record = wallet->mapWallet.at(firstHash);
+    EXPECT_EQ(1, record.nOrderPos);
+    EXPECT_EQ(CWallet::SavedRecordHash(record, true), record.hashSavedRecord);
+    EXPECT_FALSE(wallet->fRunSetBestChain);
+    EXPECT_EQ(0, wallet->nPendingWalletWrites);
+    EXPECT_EQ(0, database.plaintextWrites);
+}
+
+TEST_F(WalletPersistenceTest, ReorderedPositionsWithoutTheOperationalKeyWaitForTheSave)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    wallet->PreparePendingWork();
+    const uint256 firstHash = wallet->mapWallet.begin()->first;
+    wallet->mapWallet.at(firstHash).nOrderPos = 10;
+    PersistenceFaultDB database(wallet->strWalletFile);
+    ASSERT_TRUE(wallet->Save(database, CBlockLocator(std::vector<uint256>{GetRandHash()}), 1));
+    ASSERT_TRUE(wallet->EnableTestEncryptionWithoutOperationalKey());
     const auto original = database.Snapshot();
 
     std::map<std::pair<int, int>, CWalletTx*> sorted{{{1, 0}, &wallet->mapWallet.at(firstHash)}};

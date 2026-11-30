@@ -271,6 +271,11 @@ libzcash::SproutPaymentAddress CWallet::GenerateNewSproutZKey()
 {
     AssertLockHeld(cs_wallet); // mapSproutZKeyMetadata
 
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewSproutZKey(): the wallet is locked");
+
     auto k = SproutSpendingKey::random();
     auto addr = k.address();
 
@@ -301,6 +306,11 @@ libzcash::SproutPaymentAddress CWallet::GenerateNewSproutZKey()
 SaplingPaymentAddress CWallet::GenerateNewSaplingZKey()
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
+
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewSaplingZKey(): the wallet is locked");
 
     // Create new metadata
     int64_t nCreationTime = GetTime();
@@ -377,6 +387,11 @@ SaplingPaymentAddress CWallet::GenerateNewSaplingZKey()
 IronwoodPaymentAddress CWallet::GenerateNewIronwoodZKey(bool fLegacy)
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
+
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewIronwoodZKey(): the wallet is locked");
 
     // Create new metadata
     int64_t nCreationTime = GetTime();
@@ -508,6 +523,11 @@ SaplingPaymentAddress CWallet::GenerateNewSaplingDiversifiedAddress()
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewSaplingDiversifiedAddress(): the wallet is locked");
+
     libzcash::SaplingExtendedSpendingKey extsk;
     if (primarySaplingSpendingKey == std::nullopt) {
         // Try to get the seed
@@ -630,6 +650,11 @@ SaplingPaymentAddress CWallet::GenerateNewSaplingDiversifiedAddress()
 IronwoodPaymentAddress CWallet::GenerateNewIronwoodDiversifiedAddress(bool fLegacy)
 {
     AssertLockHeld(cs_wallet); // mapIronwoodSpendingKeyMetadata
+
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewIronwoodDiversifiedAddress(): the wallet is locked");
 
     libzcash::IronwoodExtendedSpendingKeyPirate extsk;
     libzcash::IronwoodExtendedFullViewingKeyPirate extfvk;
@@ -1094,7 +1119,7 @@ bool CWallet::AddSaplingIncomingViewingKey(
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1120,7 +1145,7 @@ bool CWallet::AddSaplingIncomingViewingKey(
         uint256 chash = HashWithFP(addr);
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(addr, ivk);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("csapzaddr", vchSecret, chash, vchCryptedSecret)) {
             LogPrintf("Encrypting Diversified Address failed!!!\n");
             return false;
         }
@@ -1148,7 +1173,7 @@ bool CWallet::AddSaplingExtendedFullViewingKey(const libzcash::SaplingExtendedFu
 {
     AssertLockHeld(cs_wallet);
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1168,7 +1193,7 @@ bool CWallet::AddSaplingExtendedFullViewingKey(const libzcash::SaplingExtendedFu
         uint256 chash = extfvk.fvk.GetFingerprint();
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(extfvk);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("csapextfvk", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1196,7 +1221,7 @@ bool CWallet::AddSaplingDiversifiedAddress(
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1217,7 +1242,7 @@ bool CWallet::AddSaplingDiversifiedAddress(
         uint256 chash = HashWithFP(addr);
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(addr, ivk, path);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("csapzdivaddr", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1248,7 +1273,7 @@ bool CWallet::AddIronwoodDiversifiedAddress(
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1269,7 +1294,7 @@ bool CWallet::AddIronwoodDiversifiedAddress(
         uint256 chash = HashWithFP(addr);
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(addr, ivk, path);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cironzdivaddr", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1298,7 +1323,7 @@ bool CWallet::AddLastSaplingDiversifierUsed(
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1319,7 +1344,7 @@ bool CWallet::AddLastSaplingDiversifierUsed(
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(ivk,path);
         std::vector<unsigned char> vchCryptedSecret;
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("csapzlastdiv", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1348,7 +1373,7 @@ bool CWallet::AddLastIronwoodDiversifierUsed(
 {
     AssertLockHeld(cs_wallet); // mapSaplingSpendingKeyMetadata
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1369,7 +1394,7 @@ bool CWallet::AddLastIronwoodDiversifierUsed(
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(ivk,path);
         std::vector<unsigned char> vchCryptedSecret;
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cironzlastdiv", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1483,7 +1508,7 @@ bool CWallet::AddIronwoodExtendedFullViewingKey(const libzcash::IronwoodExtended
 {
     AssertLockHeld(cs_wallet);
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1502,7 +1527,7 @@ bool CWallet::AddIronwoodExtendedFullViewingKey(const libzcash::IronwoodExtended
         uint256 chash = extfvk.fvk.GetFingerprint();
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(extfvk);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cironextfvk", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -1528,7 +1553,7 @@ bool CWallet::AddIronwoodIncomingViewingKey(
 {
     AssertLockHeld(cs_wallet);
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -1549,7 +1574,7 @@ bool CWallet::AddIronwoodIncomingViewingKey(
         uint8_t scopeValue = static_cast<uint8_t>(scope);
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(addr, ivk, scopeValue);
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cironzaddr", vchSecret, chash, vchCryptedSecret)) {
             LogPrintf("Encrypting Address failed!!!\n");
             return false;
         }
@@ -1650,7 +1675,7 @@ bool CWallet::RederiveIronwoodAddressScopes()
                     uint8_t scopeValue = static_cast<uint8_t>(correctScope);
                     CKeyingMaterial vchSecret = SerializeForEncryptionInput(addr, currentIvk, scopeValue);
                     
-                    if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+                    if (!EncryptWalletDataSecret("cironzaddr", vchSecret, chash, vchCryptedSecret)) {
                         LogPrintf("RederiveIronwoodAddressScopes: Failed to encrypt address with new scope\n");
                         failed++;
                         continue;
@@ -1753,6 +1778,11 @@ bool CWallet::AddSproutZKey(const libzcash::SproutSpendingKey &key)
 CPubKey CWallet::GenerateNewKey()
 {
     AssertLockHeld(cs_wallet); // mapKeyMetadata
+
+    // Only the wallet's owner creates addresses: an encrypted wallet must
+    // be unlocked, even where the key could be derived without it.
+    if (IsCrypted() && IsLocked())
+        throw std::runtime_error("CWallet::GenerateNewKey(): the wallet is locked");
     
     // Use compressed public keys if wallet supports the feature
     bool fCompressed = CanSupportFeature(FEATURE_COMPRPUBKEY);
@@ -2289,12 +2319,12 @@ bool CWallet::LoadIronwoodFullViewingKey(const libzcash::IronwoodExtendedFullVie
  */
 bool CWallet::LoadCryptedSaplingExtendedFullViewingKey(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret, libzcash::SaplingExtendedFullViewingKey &extfvk)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("csapextfvk", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2320,12 +2350,12 @@ bool CWallet::LoadCryptedSaplingExtendedFullViewingKey(const uint256 &chash, con
 bool CWallet::LoadCryptedIronwoodExtendedFullViewingKey(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret, libzcash::IronwoodExtendedFullViewingKeyPirate &extfvk)
 {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cironextfvk", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2386,12 +2416,12 @@ bool CWallet::LoadIronwoodPaymentAddress(
  */
 bool CWallet::LoadCryptedSaplingPaymentAddress(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret, libzcash::SaplingPaymentAddress& addr)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("csapzaddr", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2417,12 +2447,12 @@ bool CWallet::LoadCryptedSaplingPaymentAddress(const uint256 &chash, const std::
  */
 bool CWallet::LoadCryptedIronwoodPaymentAddress(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret, libzcash::IronwoodPaymentAddress& addr)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cironzaddr", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2500,12 +2530,12 @@ bool CWallet::LoadIronwoodDiversifiedAddress(
  */
 bool CWallet::LoadCryptedSaplingDiversifiedAddress(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("csapzdivaddr", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2533,12 +2563,12 @@ bool CWallet::LoadCryptedSaplingDiversifiedAddress(const uint256 &chash, const s
  */
 bool CWallet::LoadCryptedIronwoodDiversifiedAddress(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cironzdivaddr", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2597,7 +2627,7 @@ bool CWallet::LoadLastIronwoodDiversifierUsed(
 bool CWallet::LoadLastCryptedSaplingDiversifierUsed(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("csapzlastdiv", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2623,7 +2653,7 @@ bool CWallet::LoadLastCryptedSaplingDiversifierUsed(const uint256 &chash, const 
 bool CWallet::LoadLastCryptedIronwoodDiversifierUsed(const uint256 &chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cironzlastdiv", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -2718,7 +2748,7 @@ bool CWallet::LoadSproutViewingKey(const libzcash::SproutViewingKey &vk)
  */
 bool CWallet::AddCScript(const CScript& redeemScript)
 {
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -2741,7 +2771,7 @@ bool CWallet::AddCScript(const CScript& redeemScript)
       CKeyingMaterial vchSecret(ss.begin(), ss.end());
 
       std::vector<unsigned char> vchCryptedSecret;
-      if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+      if (!EncryptWalletDataSecret("ccscript", vchSecret, chash, vchCryptedSecret)) {
           LogPrintf("Encrypting CScripts  failed!!!\n");
           return false;
       }
@@ -2790,18 +2820,21 @@ bool CWallet::LoadCScript(const CScript& redeemScript)
  */
 bool CWallet::LoadCryptedCScript(const uint256 &chash, std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedSecret(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("ccscript", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
     CScript redeemScript;
     CSecureDataStream ss(vchSecret, SER_NETWORK, PROTOCOL_VERSION);
     ss >> *(CScriptBase*)(&redeemScript);
+    if (HashWithFP(*(const CScriptBase*)(&redeemScript)) != chash) {
+        return false;
+    }
 
     return LoadCScript(redeemScript);
 }
@@ -2818,7 +2851,7 @@ bool CWallet::LoadCryptedCScript(const uint256 &chash, std::vector<unsigned char
  */
 bool CWallet::AddWatchOnly(const CScript &dest)
 {
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -2841,7 +2874,7 @@ bool CWallet::AddWatchOnly(const CScript &dest)
         CKeyingMaterial vchSecret(ss.begin(), ss.end());
 
         std::vector<unsigned char> vchCryptedSecret;
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cwatchs", vchSecret, chash, vchCryptedSecret)) {
             LogPrintf("Encrypting watch-only address failed!!!\n");
             return false;
         }
@@ -2900,18 +2933,21 @@ bool CWallet::LoadWatchOnly(const CScript &dest)
  */
 bool CWallet::LoadCryptedWatchOnly(const uint256 &chash, std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedSecret(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cwatchs", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
     CScript dest;
     CSecureDataStream ss(vchSecret, SER_NETWORK, PROTOCOL_VERSION);
     ss >> *(CScriptBase*)(&dest);
+    if (HashWithFP(*(const CScriptBase*)(&dest)) != chash) {
+        return false;
+    }
 
     return LoadWatchOnly(dest);
 }
@@ -3006,7 +3042,7 @@ bool CWallet::Lock()
  * 
  * Attempts to unlock an encrypted wallet by trying the passphrase against
  * all stored master keys. When successful, decrypts the master key and
- * updates the blockchain state. The unlocked state allows access to
+ * derives the operational key. The unlocked state allows access to
  * private keys for transaction signing and key operations.
  * 
  * This function is thread-safe and will try all available master keys
@@ -3025,29 +3061,9 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
                 continue; // try another master key
-            // Keep the wallet unlocked from the unlock through the save of
-            // pending state, or the save could find it locked and be reported
-            // as a disk failure. CWallet::Lock() already waits for cs_wallet,
-            // held here; holding cs_KeyStore as well covers anything that locks
-            // the keystore directly. The report itself is raised after
-            // releasing it.
-            bool fUnlocked = false;
-            bool fSaved = true;
-            {
-                LOCK(cs_KeyStore);
-                fUnlocked = CCryptoKeyStore::Unlock(vMasterKey);
-                if (fUnlocked && !currentBlock.vHave.empty()) {
-                    fSaved = SetBestChain(currentBlock, chainHeight);
-                    if (!fSaved) {
-                        Lock();
-                    }
-                }
-            }
-            if (!fSaved) {
-                ReportWalletSaveFailure(_("Unable to save the unlocked wallet. Check disk space and debug.log before restarting."));
-                return false;
-            }
-            if (fUnlocked) {
+            // Nothing waits for the unlock to be saved: the wallet saves under
+            // its operational key while locked too.
+            if (CCryptoKeyStore::Unlock(vMasterKey)) {
                 return true;
             }
         }
@@ -3271,18 +3287,10 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
         nLastSetChain = nNow;
         nSetChainUpdates = 0;
 
-        // Locked wallets defer encrypted-state persistence until unlock. Keep
-        // the check and the save together, or the save could find the wallet
-        // locked and be reported as a disk failure. CWallet::Lock() already
-        // waits for cs_wallet, held here; holding cs_KeyStore as well covers
-        // anything that locks the keystore directly. The report itself is
-        // raised after releasing it.
+        // An encrypted wallet saves under its operational key, locked or not.
         bool fSaved = true;
-        {
-            LOCK(cs_KeyStore);
-            if (!IsLocked()) {
-                fSaved = SetBestChain(currentBlock, chainHeight);
-            }
+        if (!IsWalletDataLocked()) {
+            fSaved = SetBestChain(currentBlock, chainHeight);
         }
         if (!fSaved) {
             ReportWalletSaveFailure(_("Unable to save wallet state. The previous recovery point has been retained. Check disk space and debug.log before restarting."));
@@ -3517,11 +3525,7 @@ bool CWallet::SetBestChain(const CBlockLocator& loc, const int& height)
 bool CWallet::FlushBestChain()
 {
     LOCK2(cs_main, cs_wallet);
-    // Keep the check and the save together. CWallet::Lock() already waits for
-    // cs_wallet, held here; cs_KeyStore also covers anything that locks the
-    // keystore directly.
-    LOCK(cs_KeyStore);
-    if (!currentBlock.vHave.empty() && !IsLocked()) {
+    if (!currentBlock.vHave.empty() && !IsWalletDataLocked()) {
         return SetBestChain(currentBlock, chainHeight);
     }
     return true;
@@ -3799,16 +3803,17 @@ bool CWallet::SetMinVersion(enum WalletFeature nVersion, CWalletDB* pwalletdbIn,
     if (nVersion > nWalletMaxVersion)
         nWalletMaxVersion = nVersion;
 
+    bool fWritten = true;
     if (fFileBacked)
     {
         CWalletDB* pwalletdb = pwalletdbIn ? pwalletdbIn : new CWalletDB(strWalletFile);
         if (nWalletVersion > 40000)
-            pwalletdb->WriteMinVersion(nWalletVersion);
+            fWritten = pwalletdb->WriteMinVersion(nWalletVersion);
         if (!pwalletdbIn)
             delete pwalletdb;
     }
 
-    return true;
+    return fWritten;
 }
 
 /**
@@ -5816,12 +5821,12 @@ void CWallet::DecrementIronwoodWallet(const CBlockIndex* pindex) {
  */
 bool CWallet::DecryptWalletTransaction(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& hash, CWalletTx& wtx) {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("ctx", vchCryptedSecret, chash, vchSecret)) {
         LogPrintf("Decrypting Wallet Transaction failed!!!\n");
         return false;
     }
@@ -5843,12 +5848,12 @@ bool CWallet::DecryptWalletTransaction(const uint256& chash, const std::vector<u
  */
 bool CWallet::DecryptWalletArchiveTransaction(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& txid, ArchiveTxPoint& arcTxPt) {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("carctx", vchCryptedSecret, chash, vchSecret)) {
         LogPrintf("Decrypting ArchiveTxPoint failed!!!\n");
         return false;
     }
@@ -5870,12 +5875,12 @@ bool CWallet::DecryptWalletArchiveTransaction(const uint256& chash, const std::v
  */
 bool CWallet::DecryptArchivedSaplingOutpoint(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& nullifier, SaplingOutPoint& op) {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("carczsop", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
     DeserializeFromDecryptionOutput(vchSecret, nullifier, op);
@@ -5896,12 +5901,12 @@ bool CWallet::DecryptArchivedSaplingOutpoint(const uint256& chash, const std::ve
  */
 bool CWallet::DecryptArchivedIronwoodOutpoint(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& nullifier, IronwoodOutPoint& op) {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("carcironop", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
     DeserializeFromDecryptionOutput(vchSecret, nullifier, op);
@@ -5994,9 +5999,19 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
         }
 
+        // Records under the operational key need a version that can read
+        // them; raise it before writing any.
+        if (!SetMinVersion(FEATURE_WALLETDATAKEY, pwalletdbEncryption)) {
+            LogPrintf("Writing the operational key version failed!!!\n");
+            return false;
+        }
+
         //Set fUseCrypto = true
         CCryptoKeyStore::SetDBCrypted();
         CCryptoKeyStore::UnlockUnchecked(vMasterKey);
+        // Every record other than the spending keys and the HD seed goes under
+        // the operational key.
+        SetOperationalKey(seed);
 
         //Encrypt HDSeed
         if (!seed.IsNull()) {
@@ -6030,7 +6045,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             uint256 chash = HashWithFP(txid);
             CKeyingMaterial vchSecret = SerializeForEncryptionInput(txid, wtx);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("ctx", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting CWalletTx failed!!!\n");
                 return false;
             }
@@ -6052,7 +6067,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             uint256 chash = HashWithFP(txid);
             CKeyingMaterial vchSecret = SerializeForEncryptionInput(txid, arcTxPt);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("carctx", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting ArchiveTxPoint failed!!!\n");
                 return false;
             }
@@ -6072,7 +6087,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             uint256 chash = HashWithFP(nullifier);
             CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, op);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("carczsop", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting Archive Sapling Outpoint failed!!!\n");
                 return false;
             }
@@ -6095,7 +6110,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             uint256 chash = HashWithFP(nullifier);
             CKeyingMaterial vchSecret = SerializeForEncryptionInput(nullifier, op);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("carcironop", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting Archive Ironwood Outpoint failed!!!\n");
                 return false;
             }
@@ -6220,7 +6235,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             std::string saplingTreeKey = "sapling_note_commitment_tree";
             uint256 legacyChash = HashWithFP(saplingTreeKey);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("csaplingwitnessenc", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting Sapling wallet frontier tree failed!!!\n");
                 return false;
             }
@@ -6244,7 +6259,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             std::string ironwoodTreeKey = "ironwood_note_commitment_tree";
             uint256 legacyChash = HashWithFP(ironwoodTreeKey);
 
-            if (!EncryptSerializedWalletObjects(vMasterKey, vchSecret, chash, vchCryptedSecret)) {
+            if (!EncryptWalletDataSecret("cironwoodwitnessenc", vchSecret, chash, vchCryptedSecret)) {
                 LogPrintf("Encrypting Ironwood wallet frontier tree failed!!!\n");
                 return false;
             }
@@ -6279,6 +6294,14 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             }
         }
 
+        //Encrypt shielded addressbook entries
+        for (std::map<libzcash::PaymentAddress, CAddressBookData>::iterator it = mapZAddressBook.begin(); it != mapZAddressBook.end(); ++it) {
+            if (!SetZAddressBook((*it).first, (*it).second.name, (*it).second.purpose, false)) {
+                LogPrintf("Setting encrypted shielded addressbook failed!!!\n");
+                return false;
+            }
+        }
+
         //Encrypt destination data tuples (payment-request metadata, etc.). Re-persisting
         //each tuple encrypts it on disk and erases the plaintext form whose DB key would
         //otherwise expose the transparent address.
@@ -6309,6 +6332,12 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
 
+        // Every record is under the operational key.
+        if (!pwalletdbEncryption->WriteOperationalKeyMigrated()) {
+            LogPrintf("Writing the operational key migration record failed!!!\n");
+            return false;
+        }
+
         delete pwalletdbEncryption;
         pwalletdbEncryption = NULL;
 
@@ -6329,6 +6358,118 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 }
 
 /**
+ * @brief Move an encrypted wallet's records from the master key to the
+ * operational key, once
+ * @return true once every readable record is under the operational key
+ *
+ * Every record other than the spending keys and the HD seed is re-encrypted
+ * under the operational key. Each record keeps its key and its hash; only the
+ * ciphertext changes, and each is written on its own, so the move can stop at
+ * any point: records are read under whichever key they are under, and the move
+ * runs again on the next load until it completes and writes its completion record. A
+ * record that cannot be decrypted is left as it is.
+ *
+ * The minimum version is raised before any record moves (loading an encrypted
+ * wallet already raises it), so a version that cannot read records under the
+ * operational key refuses the wallet even if the move is interrupted.
+ */
+bool CWallet::MigrateToOperationalKey()
+{
+    // Keyed by (type, hash), with the ciphertext as the value.
+    static const std::set<std::string> setHashKeyedTypes = {
+        "ctx", "carctx", "carczsop", "carcironop",
+        "csapextfvk", "cironextfvk", "csapzaddr", "cironzaddr",
+        "csapzdivaddr", "cironzdivaddr", "csapzlastdiv", "cironzlastdiv",
+        "ccscript", "cwatchs", "cname", "cpurpose", "czname", "czpurpose",
+        "cdestdata", "csaplingwitness", "cironwoodwitness"};
+    // Keyed by the type alone, with (hash, ciphertext) as the value.
+    static const std::set<std::string> setSingleTypes = {
+        "cdefaultkey", "chdchain", "csaplingwitnessenc", "cironwoodwitnessenc"};
+
+    if (!fFileBacked || !IsCrypted())
+        return true;
+
+    LOCK(cs_wallet);
+    CWalletDB walletdb(strWalletFile);
+    if (walletdb.ReadOperationalKeyMigrated())
+        return true;
+
+    // Reading the old records takes the master key, writing them the operational key.
+    if (IsLocked() || IsWalletDataLocked())
+        return false;
+
+    if (!SetMinVersion(FEATURE_WALLETDATAKEY, &walletdb))
+        return false;
+
+    std::vector<std::pair<std::string, uint256>> vHashKeyed;
+    std::vector<std::string> vSingle;
+    std::vector<int64_t> vPool;
+    if (!walletdb.ListEncryptedRecords(setHashKeyedTypes, setSingleTypes, vHashKeyed, vSingle, vPool))
+        return false;
+
+    int nMoved = 0;
+    int nUnreadable = 0;
+    bool fFailed = false;
+    // Re-encrypts one record in place; false if it is left as it is.
+    auto reencrypt = [&](const std::string& strType, const uint256& chash, std::vector<unsigned char>& vchCryptedSecret) {
+        CKeyingMaterial vchSecret;
+        if (!DecryptWalletDataSecret(strType, vchCryptedSecret, chash, vchSecret)) {
+            nUnreadable++;
+            return false;
+        }
+        std::vector<unsigned char> vchMoved;
+        if (!EncryptWalletDataSecret(strType, vchSecret, chash, vchMoved)) {
+            fFailed = true;
+            return false;
+        }
+        vchCryptedSecret = vchMoved;
+        return true;
+    };
+
+    for (const auto& [strType, chash] : vHashKeyed) {
+        std::vector<unsigned char> vchCryptedSecret;
+        if (!walletdb.ReadEncryptedRecord(strType, chash, vchCryptedSecret))
+            return false;
+        if (reencrypt(strType, chash, vchCryptedSecret)) {
+            if (!walletdb.WriteEncryptedRecord(strType, chash, vchCryptedSecret))
+                return false;
+            nMoved++;
+        }
+        if (fFailed)
+            return false;
+    }
+
+    for (const std::string& strType : vSingle) {
+        std::pair<uint256, std::vector<unsigned char>> value;
+        if (!walletdb.ReadEncryptedRecord(strType, value))
+            return false;
+        if (reencrypt(strType, value.first, value.second)) {
+            if (!walletdb.WriteEncryptedRecord(strType, value))
+                return false;
+            nMoved++;
+        }
+        if (fFailed)
+            return false;
+    }
+
+    for (int64_t nIndex : vPool) {
+        std::pair<uint256, std::vector<unsigned char>> value;
+        if (!walletdb.ReadCryptedPool(nIndex, value))
+            return false;
+        if (reencrypt("cpool", value.first, value.second)) {
+            if (!walletdb.WriteCryptedPool(nIndex, value.first, value.second))
+                return false;
+            nMoved++;
+        }
+        if (fFailed)
+            return false;
+    }
+
+    LogPrintf("Moved %d wallet records to the operational key, %d unreadable records left as they were\n", nMoved, nUnreadable);
+    return walletdb.WriteOperationalKeyMigrated();
+}
+
+/**
  * @brief Encrypt serialized wallet objects using default master key
  * @param vchSecret The secret data to encrypt
  * @param chash Hash used for verification
@@ -6344,26 +6485,6 @@ bool CWallet::EncryptSerializedWalletObjects(
     std::vector<unsigned char> &vchCryptedSecret){
 
     return CCryptoKeyStore::EncryptSerializedSecret(vchSecret, chash, vchCryptedSecret);
-}
-
-/**
- * @brief Encrypt serialized wallet objects using specified master key
- * @param vMasterKeyIn The master key to use for encryption
- * @param vchSecret The secret data to encrypt
- * @param chash Hash used for verification
- * @param vchCryptedSecret[out] The resulting encrypted data
- * @return true if encryption was successful, false otherwise
- * 
- * Encrypts serialized wallet objects using a specific master key. This allows
- * for encryption with different keys or during wallet encryption operations.
- */
-bool CWallet::EncryptSerializedWalletObjects(
-    CKeyingMaterial &vMasterKeyIn,
-    const CKeyingMaterial &vchSecret,
-    const uint256 chash,
-    std::vector<unsigned char> &vchCryptedSecret) {
-
-    return CCryptoKeyStore::EncryptSerializedSecret(vMasterKeyIn, vchSecret, chash, vchCryptedSecret);
 }
 
 /**
@@ -7305,7 +7426,7 @@ bool CWallet::EraseFromWallet(const uint256 &hash)
 
     LOCK2(cs_wallet, cs_KeyStore);
     const auto transaction = mapWallet.find(hash);
-    if (transaction == mapWallet.end() || IsLocked()) {
+    if (transaction == mapWallet.end() || IsWalletDataLocked()) {
         return false;
     }
 
@@ -8786,16 +8907,15 @@ bool CWallet::WriteHDChainToDisk(const CHDChain& chain)
     if (!IsCrypted())
         return CWalletDB(strWalletFile).WriteHDChain(chain);
 
-    // Encrypted wallet: encrypting requires the master key, i.e. an unlocked wallet.
-    // HD-chain writes happen during key generation / migration, which are unlocked.
-    if (IsLocked())
+    // Encrypted wallet: the record goes under the operational key.
+    if (IsWalletDataLocked())
         return false;
 
     CHDChain chainCopy = chain;
     uint256 chash = HashWithFP(chainCopy.seedFp);
     CKeyingMaterial vchSecret = SerializeForEncryptionInput(chainCopy);
     std::vector<unsigned char> vchCryptedSecret;
-    if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+    if (!EncryptWalletDataSecret("chdchain", vchSecret, chash, vchCryptedSecret)) {
         LogPrintf("Encrypting HD chain failed!!!\n");
         return false;
     }
@@ -8811,11 +8931,11 @@ bool CWallet::WriteHDChainToDisk(const CHDChain& chain)
  */
 bool CWallet::DecryptHDChain(const uint256& chash, std::vector<unsigned char>& vchCryptedSecret, CHDChain& chain)
 {
-    if (IsLocked())
+    if (IsWalletDataLocked())
         return false;
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("chdchain", vchCryptedSecret, chash, vchSecret)) {
         LogPrintf("Decrypting HD chain failed!!!\n");
         return false;
     }
@@ -8837,7 +8957,7 @@ bool CWallet::DecryptHDChain(const uint256& chash, std::vector<unsigned char>& v
  */
 bool CWallet::DecryptSaplingWitnessTree(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, CKeyingMaterial& vchSecret)
 {
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret))
+    if (!DecryptWalletDataSecret("csaplingwitnessenc", vchCryptedSecret, chash, vchSecret))
         return false;
     return HashWithFP(vchSecret) == chash;
 }
@@ -8848,7 +8968,7 @@ bool CWallet::DecryptSaplingWitnessTree(const uint256& chash, const std::vector<
  */
 bool CWallet::DecryptIronwoodWitnessTree(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, CKeyingMaterial& vchSecret)
 {
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret))
+    if (!DecryptWalletDataSecret("cironwoodwitnessenc", vchCryptedSecret, chash, vchSecret))
         return false;
     return HashWithFP(vchSecret) == chash;
 }
@@ -9634,7 +9754,7 @@ bool CWallet::DeleteTransactions(std::vector<uint256> &removeTxs, std::vector<ui
     if (removeTxs.empty() && removeArcTxs.empty()) {
         return false;
     }
-    if (!fFileBacked || IsLocked()) {
+    if (!fFileBacked || IsWalletDataLocked()) {
         throw std::runtime_error("Cannot delete transactions from an unavailable or locked wallet");
     }
     CWalletDB walletdb(strWalletFile, "r+", false);
@@ -9708,8 +9828,8 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
       AssertLockHeld(cs_main);
       AssertLockHeld(cs_wallet);
       LOCK(cs_KeyStore);
-      // Encrypted cleanup waits until the wallet is unlocked.
-      if (IsLocked()) {
+      // Encrypted cleanup waits for the operational key.
+      if (IsWalletDataLocked()) {
           return false;
       }
 
@@ -10155,10 +10275,10 @@ bool CWallet::initalizeArcTx() {
  * - Automatically locks encrypted wallets after completion if requested
  * 
  * This function is used during wallet initialization, recovery from backup,
- * and manual rescans. It requires both cs_main and cs_wallet locks, and holds
- * cs_KeyStore for the whole scan so the wallet cannot be locked part way
- * through. A locked encrypted wallet can save nothing the scan would produce,
- * so the scan is declined without being reported as a save failure.
+ * and manual rescans. It requires both cs_main and cs_wallet locks. An encrypted
+ * wallet must be unlocked to start a rescan; otherwise the scan is declined
+ * without being reported as a save failure. What the scan produces is saved
+ * under the operational key, so a lock part way through does not stop it.
  * 
  * @note In cold storage mode (nMaxConnections == 0) no scan runs and this returns
  *       false immediately, still locking an encrypted wallet if LockOnFinish is set.
@@ -10195,18 +10315,13 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
 
     bool fWalletLocked = false;
     try {
-        // Keep the wallet from being locked for the whole rescan, starting with
-        // the restart point, so no save can find it locked part way through and
-        // be reported as a disk failure. CWallet::Lock() already waits for
-        // cs_wallet, held here; holding cs_KeyStore as well covers anything that
-        // locks the keystore directly.
-        LOCK(cs_KeyStore);
-
-        // A locked encrypted wallet can save neither the restart point nor
-        // anything the scan finds, so decline the scan. That is not a disk
-        // failure: a caller that checked the lock before taking cs_wallet, such
-        // as the GUI's rescan, can find it locked by the time the scan starts.
-        if (IsCrypted() && IsLocked()) {
+        // A rescan is heavy work, so only the wallet's owner starts one: an
+        // encrypted wallet must be unlocked, even though saving what the scan
+        // finds needs only the operational key. Decline it otherwise. That is
+        // not a disk failure: a caller that checked the lock before taking
+        // cs_wallet, such as the GUI's rescan, can find it locked by the time
+        // the scan starts.
+        if (IsCrypted() && (IsLocked() || IsWalletDataLocked())) {
             fWalletLocked = true;
             throw std::runtime_error("the wallet is locked");
         }
@@ -12364,7 +12479,7 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const string& strNam
 {
     bool fUpdated = false;
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -12396,7 +12511,7 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const string& strNam
         CKeyingMaterial vchSecretPurpose = SerializeForEncryptionInput(strAddress, strPurposeIn);
         std::vector<unsigned char> vchCryptedSecretPurpose;
 
-        if (!EncryptSerializedWalletObjects(vchSecretPurpose, chash, vchCryptedSecretPurpose)) {
+        if (!EncryptWalletDataSecret("cpurpose", vchSecretPurpose, chash, vchCryptedSecretPurpose)) {
             return false;
         }
 
@@ -12411,7 +12526,7 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const string& strNam
         CKeyingMaterial vchSecretName = SerializeForEncryptionInput(strAddress, strNameIn);
         std::vector<unsigned char> vchCryptedSecretName;
 
-        if (!EncryptSerializedWalletObjects(vchSecretName, chash, vchCryptedSecretName)) {
+        if (!EncryptWalletDataSecret("cname", vchSecretName, chash, vchCryptedSecretName)) {
             return false;
         }
 
@@ -12424,6 +12539,7 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const string& strNam
 
 /**
  * @brief Decrypt an address book entry from encrypted storage
+ * @param strRecordType The record's type: cname, cpurpose, czname or czpurpose
  * @param chash Hash fingerprint of the encrypted data
  * @param vchCryptedSecret The encrypted address book data
  * @param address[out] The decrypted address string
@@ -12434,15 +12550,15 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const string& strNam
  * Used to recover address book information when the wallet is unlocked.
  * Returns false if wallet is locked or decryption fails.
  */
-bool CWallet::DecryptAddressBookEntry(const uint256 chash, std::vector<unsigned char> vchCryptedSecret, string& address, string& entry)
+bool CWallet::DecryptAddressBookEntry(const std::string& strRecordType, const uint256 chash, std::vector<unsigned char> vchCryptedSecret, string& address, string& entry)
 {
 
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret(strRecordType, vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -12500,7 +12616,7 @@ bool CWallet::SetZAddressBook(const libzcash::PaymentAddress &address, const str
         CKeyingMaterial vchSecretPurpose = SerializeForEncryptionInput(strAddress, strPurposeIn);
         std::vector<unsigned char> vchCryptedSecretPurpose;
 
-        if (!EncryptSerializedWalletObjects(vchSecretPurpose, chash, vchCryptedSecretPurpose)) {
+        if (!EncryptWalletDataSecret("czpurpose", vchSecretPurpose, chash, vchCryptedSecretPurpose)) {
             return false;
         }
 
@@ -12515,7 +12631,7 @@ bool CWallet::SetZAddressBook(const libzcash::PaymentAddress &address, const str
         CKeyingMaterial vchSecretName = SerializeForEncryptionInput(strAddress, strNameIn);
         std::vector<unsigned char> vchCryptedSecretName;
 
-        if (!EncryptSerializedWalletObjects(vchSecretName, chash, vchCryptedSecretName)) {
+        if (!EncryptWalletDataSecret("czname", vchSecretName, chash, vchCryptedSecretName)) {
             return false;
         }
 
@@ -12541,17 +12657,23 @@ bool CWallet::DelAddressBook(const CTxDestination& address)
     {
         LOCK(cs_wallet); // mapAddressBook
 
-        if (IsCrypted() && IsLocked()) {
+        if (IsWalletDataLocked()) {
           return false;
         }
 
         if(fFileBacked)
         {
-            // Delete destdata tuples associated with address
+            // Delete destdata tuples associated with address, in whichever
+            // form they are stored.
             std::string strAddress = EncodeDestination(address);
+            CWalletDB walletdb(strWalletFile);
             BOOST_FOREACH(const PAIRTYPE(string, string) &item, mapAddressBook[address].destdata)
             {
-                CWalletDB(strWalletFile).EraseDestData(strAddress, item.first);
+                if (IsCrypted()) {
+                    std::pair<std::string, std::string> addrKey = std::make_pair(strAddress, item.first);
+                    walletdb.EraseCryptedDestData(HashWithFP(addrKey));
+                }
+                walletdb.EraseDestData(strAddress, item.first);
             }
         }
         mapAddressBook.erase(address);
@@ -12568,9 +12690,9 @@ bool CWallet::DelAddressBook(const CTxDestination& address)
         return CWalletDB(strWalletFile).EraseName(EncodeDestination(address));
     } else {
 
-        CDataStream s(SER_NETWORK, PROTOCOL_VERSION);
-        s << EncodeDestination(address);
-        uint256 chash = Hash(s.begin(), s.end());
+        // Stored under the same secret-salted hash SetAddressBook writes with.
+        const string strAddress = EncodeDestination(address);
+        uint256 chash = HashWithFP(strAddress);
 
         if (!CWalletDB(strWalletFile).EraseCryptedPurpose(chash))
             return false;
@@ -12627,7 +12749,7 @@ bool CWallet::DelZAddressBook(const libzcash::PaymentAddress &address)
  */
 bool CWallet::SetDefaultKey(const CPubKey &vchPubKey)
 {
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
@@ -12644,7 +12766,7 @@ bool CWallet::SetDefaultKey(const CPubKey &vchPubKey)
         CKeyingMaterial vchSecret = SerializeForEncryptionInput(vchPubKey);
         std::vector<unsigned char> vchCryptedSecret;
 
-        if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+        if (!EncryptWalletDataSecret("cdefaultkey", vchSecret, chash, vchCryptedSecret)) {
             return false;
         }
 
@@ -12671,12 +12793,12 @@ bool CWallet::SetDefaultKey(const CPubKey &vchPubKey)
  */
 bool CWallet::DecryptDefaultKey(const uint256 &chash, std::vector<unsigned char> &vchCryptedSecret, CPubKey &vchPubKey)
 {
-    if (IsLocked()) {
+    if (IsWalletDataLocked()) {
         return false;
     }
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cdefaultkey", vchCryptedSecret, chash, vchSecret)) {
         return false;
     }
 
@@ -12718,14 +12840,15 @@ bool CWallet::NewKeyPool()
               uint256 chash = HashWithFP(keypool);
 
               std::vector<unsigned char> vchCryptedSecret;
-              if (!EncryptSerializedSecret(vchSecret, chash, vchCryptedSecret)) {
+              if (!EncryptWalletDataSecret("cpool", vchSecret, chash, vchCryptedSecret)) {
                   LogPrintf("NewKeyPool(): encrypting generated key pool failed");
                   return false;
               }
 
-              if (!walletdb.WriteCryptedPool(nIndex, chash, vchCryptedSecret))
+              if (!walletdb.WriteCryptedPool(nIndex, chash, vchCryptedSecret)) {
                   LogPrintf("NewKeyPool(): writing generated key failed");
                   return false;
+              }
             }
 
             setKeyPool.insert(nIndex);
@@ -12768,7 +12891,7 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
                 uint256 chash = HashWithFP(keypool);
 
                 std::vector<unsigned char> vchCryptedSecret;
-                if (!EncryptSerializedSecret(vchSecret, chash, vchCryptedSecret)) {
+                if (!EncryptWalletDataSecret("cpool", vchSecret, chash, vchCryptedSecret)) {
                     LogPrintf("NewKeyPool(): encrypting generated key pool failed");
                     return false;
                 }
@@ -12800,6 +12923,8 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
     {
         LOCK(cs_wallet);
 
+        // Handing out a key creates an address, which only the wallet's
+        // owner does: an encrypted wallet must be unlocked.
         if (IsCrypted() && IsLocked()) {
             return;
         }
@@ -12827,7 +12952,7 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
             }
 
             CKeyingMaterial vchSecret;
-            if (!DecryptSerializedSecret(vchCryptedSecretPair.second, vchCryptedSecretPair.first, vchSecret)) {
+            if (!DecryptWalletDataSecret("cpool", vchCryptedSecretPair.second, vchCryptedSecretPair.first, vchSecret)) {
                 throw runtime_error("ReserveKeyFromKeyPool(): DecryptKeyPool failed");
             }
 
@@ -13107,7 +13232,7 @@ void CWallet::GetAllReserveKeys(set<CKeyID>& setAddress)
 {
     setAddress.clear();
 
-    if (IsCrypted() && IsLocked()) {
+    if (IsWalletDataLocked()) {
         return;
     }
 
@@ -13127,7 +13252,11 @@ void CWallet::GetAllReserveKeys(set<CKeyID>& setAddress)
             }
 
             CKeyingMaterial vchSecret;
-            if (!DecryptSerializedSecret(vchCryptedSecretPair.second, vchCryptedSecretPair.first, vchSecret)) {
+            if (!DecryptWalletDataSecret("cpool", vchCryptedSecretPair.second, vchCryptedSecretPair.first, vchSecret)) {
+                // Still under the master key, which a locked wallet does not hold.
+                if (IsLocked()) {
+                    continue;
+                }
                 throw runtime_error("ReserveKeyFromKeyPool(): DecryptKeyPool failed");
             }
 
@@ -13458,10 +13587,10 @@ bool CWallet::EraseDestData(const CTxDestination &dest, const std::string &key)
 }
 
 /**
- * @brief Persist a destination-data tuple, encrypting it on disk when the wallet is encrypted+unlocked.
+ * @brief Persist a destination-data tuple, encrypting it on disk when the wallet is encrypted.
  *
- * Mirrors the crypted-with-erase pattern used for the HD chain and other records. On an encrypted,
- * unlocked wallet the (address, key, value) triple is serialized, encrypted under the master key with
+ * Mirrors the crypted-with-erase pattern used for the HD chain and other records. On an encrypted
+ * wallet the (address, key, value) triple is serialized, encrypted under the operational key with
  * a secret-salted IV, written as `cdestdata` keyed by HashWithFP(address, key), and the plaintext
  * `destdata` record is erased so the transparent address no longer sits in the DB key. The in-memory
  * copy in mapAddressBook stays plaintext.
@@ -13476,9 +13605,8 @@ bool CWallet::WriteDestDataToDisk(const CTxDestination &dest, const std::string 
     if (!IsCrypted())
         return CWalletDB(strWalletFile).WriteDestData(strAddress, key, value);
 
-    // Encrypting requires the master key, i.e. an unlocked wallet. New destdata writes
-    // (e.g. payment requests) and migration happen while the wallet is unlocked.
-    if (IsLocked())
+    // Encrypted wallet: the record goes under the operational key.
+    if (IsWalletDataLocked())
         return false;
 
     std::pair<std::string, std::string> addrKey = std::make_pair(strAddress, key);
@@ -13488,7 +13616,7 @@ bool CWallet::WriteDestDataToDisk(const CTxDestination &dest, const std::string 
     std::string strValueCopy = value;
     CKeyingMaterial vchSecret = SerializeForEncryptionInput(strAddressCopy, strKeyCopy, strValueCopy);
     std::vector<unsigned char> vchCryptedSecret;
-    if (!EncryptSerializedWalletObjects(vchSecret, chash, vchCryptedSecret)) {
+    if (!EncryptWalletDataSecret("cdestdata", vchSecret, chash, vchCryptedSecret)) {
         LogPrintf("Encrypting dest data failed!!!\n");
         return false;
     }
@@ -13505,11 +13633,11 @@ bool CWallet::WriteDestDataToDisk(const CTxDestination &dest, const std::string 
 bool CWallet::DecryptDestData(const uint256& chash, std::vector<unsigned char>& vchCryptedSecret,
                               std::string& address, std::string& key, std::string& value)
 {
-    if (IsLocked())
+    if (IsWalletDataLocked())
         return false;
 
     CKeyingMaterial vchSecret;
-    if (!DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+    if (!DecryptWalletDataSecret("cdestdata", vchCryptedSecret, chash, vchSecret)) {
         LogPrintf("Decrypting dest data failed!!!\n");
         return false;
     }
@@ -13528,7 +13656,7 @@ bool CWallet::DecryptDestData(const uint256& chash, std::vector<unsigned char>& 
  */
 bool CWallet::MigrateDestDataToEncrypted()
 {
-    if (!fFileBacked || !IsCrypted() || IsLocked())
+    if (!fFileBacked || !IsCrypted() || IsWalletDataLocked())
         return true;
 
     LOCK(cs_wallet);
@@ -13539,6 +13667,49 @@ bool CWallet::MigrateDestDataToEncrypted()
         }
     }
     return true;
+}
+
+/**
+ * Writes the address book entries of an encrypted wallet that loaded from
+ * plaintext records again, encrypted, which erases the plaintext records, then
+ * rewrites the file so the plaintext is not left in its free space. Wallets
+ * encrypted by earlier versions kept their shielded address book in plaintext.
+ */
+bool CWallet::MigrateAddressBookToEncrypted()
+{
+    if (!fFileBacked || !IsCrypted() || IsWalletDataLocked())
+        return true;
+
+    {
+        LOCK(cs_wallet);
+        if (setPlaintextAddressBook.empty() && setPlaintextZAddressBook.empty())
+            return true;
+
+        for (const CTxDestination& dest : setPlaintextAddressBook) {
+            auto it = mapAddressBook.find(dest);
+            if (it == mapAddressBook.end())
+                continue;
+            const std::string strName = it->second.name;
+            const std::string strPurpose = it->second.purpose;
+            if (!SetAddressBook(dest, strName, strPurpose))
+                return false;
+        }
+        for (const libzcash::PaymentAddress& address : setPlaintextZAddressBook) {
+            auto it = mapZAddressBook.find(address);
+            if (it == mapZAddressBook.end())
+                continue;
+            const std::string strName = it->second.name;
+            const std::string strPurpose = it->second.purpose;
+            if (!SetZAddressBook(address, strName, strPurpose, false))
+                return false;
+        }
+        LogPrintf("Encrypted %u address book and %u shielded address book entries stored in plaintext\n",
+            (unsigned int)setPlaintextAddressBook.size(), (unsigned int)setPlaintextZAddressBook.size());
+        setPlaintextAddressBook.clear();
+        setPlaintextZAddressBook.clear();
+    }
+
+    return CDB::Rewrite(strWalletFile);
 }
 
 bool CWallet::LoadDestData(const CTxDestination &dest, const std::string &key, const std::string &value)

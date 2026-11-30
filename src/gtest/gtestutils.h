@@ -449,15 +449,6 @@ public:
         return CCryptoKeyStore::EncryptSerializedSecret(vchSecret, chash, vchCryptedSecret);
     }
 
-    bool EncryptSerializedWalletObjects(
-        CKeyingMaterial &vMasterKeyIn,
-        const CKeyingMaterial &vchSecret,
-        const uint256 chash,
-        std::vector<unsigned char> &vchCryptedSecret) {
-
-        return CCryptoKeyStore::EncryptSerializedSecret(vMasterKeyIn, vchSecret, chash, vchCryptedSecret);
-    }
-
     bool DecryptSerializedWalletObjects(
         const std::vector<unsigned char>& vchCryptedSecret,
         const uint256 chash,

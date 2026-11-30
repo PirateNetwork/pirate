@@ -1074,6 +1074,89 @@ bool CWalletDB::WriteMinVersion(int nVersion)
     return Write(std::string("minversion"), nVersion);
 }
 
+bool CWalletDB::ReadOperationalKeyMigrated()
+{
+    bool fMoved = false;
+    return Read(std::string("operationalkeymigrated"), fMoved) && fMoved;
+}
+
+bool CWalletDB::WriteOperationalKeyMigrated()
+{
+    LogPrintf("Updating db %s\n", __func__);
+    nWalletDBUpdated++;
+    return Write(std::string("operationalkeymigrated"), true);
+}
+
+bool CWalletDB::ListEncryptedRecords(
+    const std::set<std::string>& setHashKeyedTypes,
+    const std::set<std::string>& setSingleTypes,
+    std::vector<std::pair<std::string, uint256>>& vHashKeyed,
+    std::vector<std::string>& vSingle,
+    std::vector<int64_t>& vPool)
+{
+    Dbc* pcursor = GetCursor();
+    if (!pcursor) {
+        LogPrintf("%s: error getting wallet database cursor\n", __func__);
+        return false;
+    }
+    try {
+        while (true) {
+            CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+            CDataStream ssValue(SER_DISK, CLIENT_VERSION);
+            int ret = ReadAtCursor(pcursor, ssKey, ssValue);
+            if (ret == DB_NOTFOUND) {
+                break;
+            } else if (ret != 0) {
+                pcursor->close();
+                LogPrintf("%s: error reading next record from wallet database\n", __func__);
+                return false;
+            }
+
+            std::string strType;
+            ssKey >> strType;
+            if (setHashKeyedTypes.count(strType)) {
+                uint256 chash;
+                ssKey >> chash;
+                vHashKeyed.emplace_back(strType, chash);
+            } else if (setSingleTypes.count(strType)) {
+                vSingle.push_back(strType);
+            } else if (strType == "cpool") {
+                int64_t nIndex;
+                ssKey >> nIndex;
+                vPool.push_back(nIndex);
+            }
+        }
+        pcursor->close();
+    } catch (const std::exception& e) {
+        pcursor->close();
+        LogPrintf("%s: %s\n", __func__, e.what());
+        return false;
+    }
+    return true;
+}
+
+bool CWalletDB::ReadEncryptedRecord(const std::string& strType, const uint256& chash, std::vector<unsigned char>& vchCryptedSecret)
+{
+    return Read(std::make_pair(strType, chash), vchCryptedSecret);
+}
+
+bool CWalletDB::WriteEncryptedRecord(const std::string& strType, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    nWalletDBUpdated++;
+    return Write(std::make_pair(strType, chash), vchCryptedSecret);
+}
+
+bool CWalletDB::ReadEncryptedRecord(const std::string& strType, std::pair<uint256, std::vector<unsigned char>>& value)
+{
+    return Read(strType, value);
+}
+
+bool CWalletDB::WriteEncryptedRecord(const std::string& strType, const std::pair<uint256, std::vector<unsigned char>>& value)
+{
+    nWalletDBUpdated++;
+    return Write(strType, value);
+}
+
 bool CWalletDB::ReadAccount(const string& strAccount, CAccount& account)
 {
     LogPrintf("Updating db %s\n", __func__);
@@ -1425,7 +1508,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[DecodeDestination(strAddress)].name;
+            const CTxDestination dest = DecodeDestination(strAddress);
+            ssValue >> pwallet->mapAddressBook[dest].name;
+            if (pwallet->IsCrypted() && IsValidDestination(dest)) {
+                pwallet->setPlaintextAddressBook.insert(dest);
+            }
         }
         else if (strType =="cname")
         {
@@ -1436,7 +1523,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             vector<unsigned char> vchCryptedSecret;
             ssValue >> vchCryptedSecret;
 
-            pwallet->DecryptAddressBookEntry(chash, vchCryptedSecret, strAddress, strName);
+            if (!pwallet->DecryptAddressBookEntry(strType, chash, vchCryptedSecret, strAddress, strName)) {
+                strErr = "Error reading wallet database: DecryptAddressBookEntry failed";
+                LogPrintf("Loading Error %s - %s\n", strType, strErr);
+                return false;
+            }
             if (strName == "None")
                 strName = "";
 
@@ -1446,7 +1537,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[DecodeDestination(strAddress)].purpose;
+            const CTxDestination dest = DecodeDestination(strAddress);
+            ssValue >> pwallet->mapAddressBook[dest].purpose;
+            if (pwallet->IsCrypted() && IsValidDestination(dest)) {
+                pwallet->setPlaintextAddressBook.insert(dest);
+            }
         }
         else if (strType =="cpurpose")
         {
@@ -1457,7 +1552,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
           vector<unsigned char> vchCryptedSecret;
           ssValue >> vchCryptedSecret;
 
-          pwallet->DecryptAddressBookEntry(chash, vchCryptedSecret, strAddress, strPurpose);
+          if (!pwallet->DecryptAddressBookEntry(strType, chash, vchCryptedSecret, strAddress, strPurpose)) {
+              strErr = "Error reading wallet database: DecryptAddressBookEntry failed";
+              LogPrintf("Loading Error %s - %s\n", strType, strErr);
+              return false;
+          }
           if (strPurpose == "None")
               strPurpose = "";
 
@@ -1682,7 +1781,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapZAddressBook[DecodePaymentAddress(strAddress)].name;
+            const libzcash::PaymentAddress address = DecodePaymentAddress(strAddress);
+            ssValue >> pwallet->mapZAddressBook[address].name;
+            if (pwallet->IsCrypted() && IsValidPaymentAddress(address)) {
+                pwallet->setPlaintextZAddressBook.insert(address);
+            }
         }
         else if (strType =="czname")
         {
@@ -1693,7 +1796,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             vector<unsigned char> vchCryptedSecret;
             ssValue >> vchCryptedSecret;
 
-            pwallet->DecryptAddressBookEntry(chash, vchCryptedSecret, strAddress, strName);
+            if (!pwallet->DecryptAddressBookEntry(strType, chash, vchCryptedSecret, strAddress, strName)) {
+                strErr = "Error reading wallet database: DecryptAddressBookEntry failed";
+                LogPrintf("Loading Error %s - %s\n", strType, strErr);
+                return false;
+            }
             if (strName == "None")
                 strName = "";
 
@@ -1703,7 +1810,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapZAddressBook[DecodePaymentAddress(strAddress)].purpose;
+            const libzcash::PaymentAddress address = DecodePaymentAddress(strAddress);
+            ssValue >> pwallet->mapZAddressBook[address].purpose;
+            if (pwallet->IsCrypted() && IsValidPaymentAddress(address)) {
+                pwallet->setPlaintextZAddressBook.insert(address);
+            }
         }
         else if (strType =="czpurpose")
         {
@@ -1714,7 +1825,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
           vector<unsigned char> vchCryptedSecret;
           ssValue >> vchCryptedSecret;
 
-          pwallet->DecryptAddressBookEntry(chash, vchCryptedSecret, strAddress, strPurpose);
+          if (!pwallet->DecryptAddressBookEntry(strType, chash, vchCryptedSecret, strAddress, strPurpose)) {
+              strErr = "Error reading wallet database: DecryptAddressBookEntry failed";
+              LogPrintf("Loading Error %s - %s\n", strType, strErr);
+              return false;
+          }
           if (strPurpose == "None")
               strPurpose = "";
 
@@ -2029,7 +2144,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssValue >> vchCryptedSecret;
             
             CKeyingMaterial vchSecret;
-            if (!pwallet->DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+            if (!pwallet->DecryptWalletDataSecret(strType, vchCryptedSecret, chash, vchSecret)) {
                 strErr = "Error reading wallet database: Failed to decrypt Sapling witness tree";
                 LogPrintf("Loading Error %s - %s\n", strType, strErr);
                 return false;
@@ -2433,7 +2548,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssValue >> vchCryptedSecret;
             
             CKeyingMaterial vchSecret;
-            if (!pwallet->DecryptSerializedWalletObjects(vchCryptedSecret, chash, vchSecret)) {
+            if (!pwallet->DecryptWalletDataSecret(strType, vchCryptedSecret, chash, vchSecret)) {
                 strErr = "Error reading wallet database: Failed to decrypt Ironwood witness tree";
                 LogPrintf("Loading Error %s - %s\n", strType, strErr);
                 return false;
@@ -2471,7 +2586,8 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                  strType == "acentry" || strType == "arczcop" ||
                  strType == "bestblock" || strType == "iscrypted" ||
                  strType == "minversion" || strType == "walletbirthday" ||
-                 strType == "witnesscachesize" || strType == "walletbip39enabled")
+                 strType == "witnesscachesize" || strType == "walletbip39enabled" ||
+                 strType == "operationalkeymigrated")
         {
             // Known record type that this main LoadWallet pass intentionally
             // does not act on: either consumed earlier via a dedicated reader
@@ -2653,6 +2769,17 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             if (nMinVersion > CLIENT_VERSION)
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
+        }
+
+        // From here on an encrypted wallet's records are written under the
+        // operational key, which older versions cannot read, so they must
+        // refuse the wallet before any such record is written.
+        if (pwallet->IsCrypted() && nMinVersion < FEATURE_WALLETDATAKEY) {
+            if (!WriteMinVersion(FEATURE_WALLETDATAKEY)) {
+                LogPrintf("Error writing the wallet's minimum version\n");
+                return DB_LOAD_FAIL;
+            }
+            pwallet->LoadMinVersion(FEATURE_WALLETDATAKEY);
         }
 
         // Get cursor
