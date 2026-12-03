@@ -50,6 +50,7 @@
 #include "base58.h"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -1076,6 +1077,25 @@ private:
 
     CWalletDB *pwalletdbEncryption;
 
+    // Set when encryption failed partway. The wallet in memory is then part
+    // encrypted, and its file, holding the restored unencrypted wallet, is
+    // detached so nothing in this run writes to it.
+    std::atomic<bool> fEncryptionFailed{false};
+    // Set when encryption detached the wallet file: after a failure, or after
+    // an encryption whose last rewrite stopped short or whose file could not
+    // be put back in place. Nothing is saved to it this run.
+    std::atomic<bool> fWalletFileDetached{false};
+    // Where an unencrypted copy of the wallet file was kept because no other
+    // usable wallet file is left: the restore after a failed encryption
+    // failed, or a successful encryption could not save the file safely in
+    // its final rewrite.
+    std::string strEncryptionBackupKept;
+
+    // Encrypts the wallet's records and keys under the prepared master key.
+    // Records are replaced one at a time, so a failure leaves them part done.
+    bool EncryptWalletINTERNAL(const SecureString& strWalletPassphrase, const HDSeed& seed,
+                               const CKeyingMaterial& vMasterKey, const CMasterKey& kMasterKey);
+
     // Processed wallet position, or the conservative restart point during rescan.
     CBlockLocator currentBlock;
 
@@ -1982,6 +2002,21 @@ public:
     bool DecryptArchivedSaplingOutpoint(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& nullifier, SaplingOutPoint& op);
     bool DecryptArchivedIronwoodOutpoint(const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret, uint256& nullifier, IronwoodOutPoint& op);
     bool EncryptWallet(const SecureString& strWalletPassphrase);
+    //! True once encryption has failed partway: the unencrypted wallet file
+    //! has been put back and only a restart loads it again.
+    bool HasFailedEncryption() const { return fEncryptionFailed; }
+    //! The unencrypted copy of the wallet file that must be moved into the
+    //! wallet file's place before the next start, when encryption left no
+    //! other usable wallet file; otherwise empty.
+    std::string GetKeptEncryptionBackup() const
+    {
+        LOCK(cs_wallet);
+        return strEncryptionBackupKept;
+    }
+    //! True once nothing more of this wallet is saved to its file this run:
+    //! after a failed encryption, or one whose wallet file could not be
+    //! rewritten in a single step. Only a restart saves to it again.
+    bool IsWalletFileDetached() const { return fWalletFileDetached; }
     //! Move an encrypted wallet's records from the master key to the
     //! operational key, once.
     bool MigrateToOperationalKey();

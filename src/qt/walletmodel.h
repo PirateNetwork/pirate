@@ -212,6 +212,17 @@ public:
 
     // Wallet encryption
     bool setWalletEncrypted(bool encrypted, const SecureString &passphrase);
+    // True once encryption failed partway and the unencrypted wallet file was
+    // put back; only a restart loads it again.
+    bool hasFailedEncryption() const;
+    // When the unencrypted wallet could not be put back either, the copy to
+    // put back by hand before the next start; otherwise empty.
+    QString keptEncryptionBackup() const;
+    // True once nothing more of the wallet is saved to its file until a
+    // restart.
+    bool walletFileDetached() const;
+    // The wallet file's name in the data folder.
+    QString walletFileName() const;
     // Passphrase only needed when unlocking
     bool setWalletLocked(bool locked, const SecureString &passPhrase=SecureString());
     bool changePassphrase(const SecureString &oldPass, const SecureString &newPass);

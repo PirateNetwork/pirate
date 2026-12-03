@@ -1,0 +1,152 @@
+Clear the whole of each page the cache creates, frees or reuses, and of each
+page a split recovery rebuilds, rather than only its header, and the padding
+bytes of the overflow and internal items btree builds on the stack, so a wallet
+file never receives memory left in a cache buffer, the heap or the stack by
+other data.
+
+--- a/src/btree/bt_put.c
++++ b/src/btree/bt_put.c
+@@ -1189,9 +1189,8 @@
+ 	DBT hdr;
+ 	int ret;
+ 
+-	UMRW_SET(bo.unused1);
++	memset(&bo, 0, sizeof(bo));
+ 	B_TSET(bo.type, type);
+-	UMRW_SET(bo.unused2);
+ 
+ 	/*
+ 	 * If we're creating an overflow item, do so and acquire the page
+--- a/src/btree/bt_rec.c
++++ b/src/btree/bt_rec.c
+@@ -124,8 +124,8 @@
+ 			goto check_next;
+ 
+ 		/* Allocate and initialize new left/right child pages. */
+-		if ((ret = __os_malloc(env, file_dbp->pgsize, &_lp)) != 0 ||
+-		    (ret = __os_malloc(env, file_dbp->pgsize, &_rp)) != 0)
++		if ((ret = __os_calloc(env, 1, file_dbp->pgsize, &_lp)) != 0 ||
++		    (ret = __os_calloc(env, 1, file_dbp->pgsize, &_rp)) != 0)
+ 			goto out;
+ 		if (rootsplit) {
+ 			P_INIT(_lp, file_dbp->pgsize, argp->left,
+@@ -456,8 +456,8 @@
+ 			goto check_next;
+ 
+ 		/* Allocate and initialize new left/right child pages. */
+-		if ((ret = __os_malloc(env, file_dbp->pgsize, &_lp)) != 0 ||
+-		    (ret = __os_malloc(env, file_dbp->pgsize, &_rp)) != 0)
++		if ((ret = __os_calloc(env, 1, file_dbp->pgsize, &_lp)) != 0 ||
++		    (ret = __os_calloc(env, 1, file_dbp->pgsize, &_rp)) != 0)
+ 			goto out;
+ 		if (rootsplit) {
+ 			P_INIT(_lp, file_dbp->pgsize, argp->left,
+@@ -773,8 +773,8 @@
+ 			goto check_next;
+ 
+ 		/* Allocate and initialize new left/right child pages. */
+-		if ((ret = __os_malloc(env, file_dbp->pgsize, &_lp)) != 0 ||
+-		    (ret = __os_malloc(env, file_dbp->pgsize, &_rp)) != 0)
++		if ((ret = __os_calloc(env, 1, file_dbp->pgsize, &_lp)) != 0 ||
++		    (ret = __os_calloc(env, 1, file_dbp->pgsize, &_rp)) != 0)
+ 			goto out;
+ 		if (rootsplit) {
+ 			P_INIT(_lp, file_dbp->pgsize, argp->left,
+--- a/src/btree/bt_split.c
++++ b/src/btree/bt_split.c
+@@ -937,6 +937,7 @@
+ 					return (ret);
+ 			} else
+ 				bo.pgno = child_bo->pgno;
++			memset(&bi, 0, sizeof(bi));
+ 			bi.len = BOVERFLOW_SIZE;
+ 			B_TSET(bi.type, B_OVERFLOW);
+ 			bi.pgno = rchild->pgno;
+@@ -1398,8 +1399,8 @@
+ 		/* Minimize the first key on an IBTREE page; it isn't valid. */
+ 		bi = GET_BINTERNAL(dbp, pp, nxt);
+ 		if (off == 0 && nxt != 0 && TYPE(pp) == P_IBTREE) {
++			memset(&internal, 0, sizeof(internal));
+ 			internal.len = 0;
+-			UMRW_SET(internal.unused);
+ 			internal.type = B_KEYDATA;
+ 			internal.pgno = bi->pgno;
+ 			internal.nrecs = bi->nrecs;
+--- a/src/mp/mp_bh.c
++++ b/src/mp/mp_bh.c
+@@ -221,7 +221,7 @@
+ {
+ 	ENV *env;
+ 	MPOOLFILE *mfp;
+-	size_t len, nr;
++	size_t nr;
+ 	u_int32_t pagesize;
+ 	int ret;
+ 
+@@ -268,19 +268,7 @@
+ 			goto err;
+ 		}
+ 
+-		/* Clear any bytes that need to be cleared. */
+-		len = mfp->clear_len == DB_CLEARLEN_NOTSET ?
+-		    pagesize : mfp->clear_len;
+-		memset(bhp->buf, 0, len);
+-
+-#if defined(DIAGNOSTIC) || defined(UMRW)
+-		/*
+-		 * If we're running in diagnostic mode, corrupt any bytes on
+-		 * the page that are unknown quantities for the caller.
+-		 */
+-		if (len < pagesize)
+-			memset(bhp->buf + len, CLEAR_BYTE, pagesize - len);
+-#endif
++		memset(bhp->buf, 0, pagesize);
+ 		STAT_INC_VERB(env, mpool, page_create,
+ 		    mfp->stat.st_page_create, __memp_fn(dbmfp), bhp->pgno);
+ 	} else
+--- a/src/mp/mp_fget.c
++++ b/src/mp/mp_fget.c
+@@ -841,14 +841,7 @@
+ 		if (extending) {
+ 			MVCC_MPROTECT(bhp->buf, mfp->pagesize,
+ 			    PROT_READ | PROT_WRITE);
+-			memset(bhp->buf, 0,
+-			    (mfp->clear_len == DB_CLEARLEN_NOTSET) ?
+-			    mfp->pagesize : mfp->clear_len);
+-#if defined(DIAGNOSTIC) || defined(UMRW)
+-			if (mfp->clear_len != DB_CLEARLEN_NOTSET)
+-				memset(bhp->buf + mfp->clear_len, CLEAR_BYTE,
+-				    mfp->pagesize - mfp->clear_len);
+-#endif
++			memset(bhp->buf, 0, mfp->pagesize);
+ 
+ 			if (flags == DB_MPOOL_CREATE && mfp->ftype != 0 &&
+ 			    (ret = __memp_pg(dbmfp,
+@@ -987,15 +980,7 @@
+ 		    PROT_READ | PROT_WRITE);
+ 		if (extending ||
+ 		    F_ISSET(bhp, BH_FREED) || flags == DB_MPOOL_FREE) {
+-			memset(alloc_bhp->buf, 0,
+-			    (mfp->clear_len == DB_CLEARLEN_NOTSET) ?
+-			    mfp->pagesize : mfp->clear_len);
+-#if defined(DIAGNOSTIC) || defined(UMRW)
+-			if (mfp->clear_len != DB_CLEARLEN_NOTSET)
+-				memset(alloc_bhp->buf + mfp->clear_len,
+-				    CLEAR_BYTE,
+-				    mfp->pagesize - mfp->clear_len);
+-#endif
++			memset(alloc_bhp->buf, 0, mfp->pagesize);
+ 			if (mfp->ftype != 0 && (ret = __memp_pg(dbmfp,
+ 			    alloc_bhp->pgno, alloc_bhp->buf, 1)) != 0)
+ 				goto err;
+@@ -1079,9 +1064,7 @@
+ 		MUTEX_REQUIRED(env, bhp->mtx_buf);
+ 		if (F_ISSET(bhp, BH_FREED)) {
+ 			DB_ASSERT(env, bhp->pgno <= mfp->last_pgno);
+-			memset(bhp->buf, 0,
+-			    (mfp->clear_len == DB_CLEARLEN_NOTSET) ?
+-			    mfp->pagesize : mfp->clear_len);
++			memset(bhp->buf, 0, mfp->pagesize);
+ 			F_CLR(bhp, BH_FREED);
+ 			if (mfp->ftype != 0 && (ret =
+ 			    __memp_pg(dbmfp, bhp->pgno, bhp->buf, 1)) != 0)

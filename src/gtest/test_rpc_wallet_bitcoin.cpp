@@ -1945,8 +1945,19 @@ TEST_F(rpc_wallet_tests_bitcoin, rpc_wallet_encrypted_wallet_sapzkeys)
     UniValue arr = retValue.get_array();
     EXPECT_TRUE(arr.size() == n+1);
 
-    // Verify that the wallet encryption RPC is disabled
-    EXPECT_THROW(CallRPC("encryptwallet passphrase"), runtime_error);
+    // Verify that the wallet encryption RPC can be disabled. Enabled, it
+    // would encrypt the wallet here and shut the node down.
+    {
+        const bool fHadArg = mapArgs.count("-developerencryptwallet") > 0;
+        const std::string strPrevious = fHadArg ? mapArgs["-developerencryptwallet"] : "";
+        mapArgs["-developerencryptwallet"] = "0";
+        EXPECT_THROW(CallRPC("encryptwallet passphrase"), runtime_error);
+        if (fHadArg)
+            mapArgs["-developerencryptwallet"] = strPrevious;
+        else
+            mapArgs.erase("-developerencryptwallet");
+    }
+    EXPECT_FALSE(pwalletMain->IsCrypted());
 
     // Encrypt the wallet (we can't call RPC encryptwallet as that shuts down node)
     SecureString strWalletPass;

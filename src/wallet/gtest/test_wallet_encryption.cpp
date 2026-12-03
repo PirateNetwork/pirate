@@ -14,6 +14,17 @@
 
 #include <boost/filesystem.hpp>
 
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
 // wallet_encryption_audit.md P5/P6/C3/P3: regression tests for on-disk
 // wallet-at-rest fixes that don't fit test_wallet_zkeys.cpp's z-key focus:
 //  - P5: destdata (per-address labels) round-trips through the encrypted
@@ -25,15 +36,58 @@
 //  - P3: the `zkeymeta` purge-routing bug (Sprout metadata records were
 //    misrouted during the legacy-record sweep, so they were never erased).
 
-static boost::filesystem::path MakeTempDataDir()
+// Each test opens its own database environment in a new folder, so none
+// depends on what an earlier test left in a shared one, or on where that one
+// was opened.
+class WalletEncryptionTests : public ::testing::Test
 {
-    boost::filesystem::path pathTemp = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
-    boost::filesystem::create_directories(pathTemp);
-    mapArgs["-datadir"] = pathTemp.string();
-    return pathTemp;
-}
+protected:
+    void SetUp() override
+    {
+        fHadDataDir = mapArgs.count("-datadir") > 0;
+        if (fHadDataDir)
+            strSavedDataDir = mapArgs["-datadir"];
+        saved = bitdb;
+        folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+        boost::filesystem::create_directories(folder);
+        bitdb = std::make_shared<CDBEnv>();
+        ASSERT_TRUE(bitdb->Open(folder));
+    }
+    void TearDown() override
+    {
+        bitdb->Flush(true);
+        bitdb = saved;
+        if (fHadDataDir)
+            mapArgs["-datadir"] = strSavedDataDir;
+        else
+            mapArgs.erase("-datadir");
+        ClearDatadirCache();
+        boost::system::error_code ec;
+        boost::filesystem::remove_all(folder, ec);
+        for (const boost::filesystem::path& dataDir : vDataDirs)
+            boost::filesystem::remove_all(dataDir, ec);
+    }
 
-TEST(WalletEncryptionTests, DestDataRoundTripsThroughEncryption)
+    // A new data folder, removed when the test ends.
+    boost::filesystem::path MakeTempDataDir()
+    {
+        boost::filesystem::path pathTemp = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+        boost::filesystem::create_directories(pathTemp);
+        mapArgs["-datadir"] = pathTemp.string();
+        ClearDatadirCache();
+        vDataDirs.push_back(pathTemp);
+        return pathTemp;
+    }
+
+private:
+    bool fHadDataDir = false;
+    std::string strSavedDataDir;
+    std::vector<boost::filesystem::path> vDataDirs;
+    std::shared_ptr<CDBEnv> saved;
+    boost::filesystem::path folder;
+};
+
+TEST_F(WalletEncryptionTests, DestDataRoundTripsThroughEncryption)
 {
     SelectParams(CBaseChainParams::TESTNET);
     MakeTempDataDir();
@@ -73,7 +127,7 @@ TEST(WalletEncryptionTests, DestDataRoundTripsThroughEncryption)
     EXPECT_EQ(value, "my saved address");
 }
 
-TEST(WalletEncryptionTests, HDChainRoundTripsThroughEncryption)
+TEST_F(WalletEncryptionTests, HDChainRoundTripsThroughEncryption)
 {
     SelectParams(CBaseChainParams::TESTNET);
     MakeTempDataDir();
@@ -108,7 +162,7 @@ TEST(WalletEncryptionTests, HDChainRoundTripsThroughEncryption)
     EXPECT_EQ(wallet2.GetHDChain().seedFp, expectedSeedFp);
 }
 
-TEST(WalletEncryptionTests, WitnessTreeTamperIsDetected)
+TEST_F(WalletEncryptionTests, WitnessTreeTamperIsDetected)
 {
     SelectParams(CBaseChainParams::TESTNET);
     MakeTempDataDir();
@@ -152,7 +206,7 @@ TEST(WalletEncryptionTests, WitnessTreeTamperIsDetected)
     EXPECT_FALSE(wallet.DecryptSaplingWitnessTree(chash, tampered, tamperedResult));
 }
 
-TEST(WalletEncryptionTests, ZkeymetaPurgeRoutingErasesRecord)
+TEST_F(WalletEncryptionTests, ZkeymetaPurgeRoutingErasesRecord)
 {
     SelectParams(CBaseChainParams::TESTNET);
     MakeTempDataDir();
@@ -248,7 +302,7 @@ static libzcash::SaplingPaymentAddress TestShieldedAddress(unsigned char fill)
 class EncryptionTestDB : public CWalletDB
 {
 public:
-    explicit EncryptionTestDB(const std::string& file) : CWalletDB(file) {}
+    explicit EncryptionTestDB(const std::string& file, const char* pszMode = "r+") : CWalletDB(file, pszMode) {}
     using CWalletDB::Erase;
     using CWalletDB::Exists;
     using CWalletDB::Read;
@@ -257,7 +311,7 @@ public:
 
 // The operational key exists only once the wallet has been opened with its
 // passphrase. Until then no record can be written or read.
-TEST(WalletEncryptionTests, OperationalKeyNeedsThePassphrase)
+TEST_F(WalletEncryptionTests, OperationalKeyNeedsThePassphrase)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -289,7 +343,7 @@ TEST(WalletEncryptionTests, OperationalKeyNeedsThePassphrase)
 // Locking clears the master key but leaves the operational key: records are
 // still written and read, while spending keys stay out of reach. What is
 // written while locked loads again.
-TEST(WalletEncryptionTests, LockedWalletWritesItsRecords)
+TEST_F(WalletEncryptionTests, LockedWalletWritesItsRecords)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -330,7 +384,7 @@ TEST(WalletEncryptionTests, LockedWalletWritesItsRecords)
 // A record under the operational key decrypts only as the type and under the
 // hash it was written with, and only as written, and is never encrypted the
 // same way twice.
-TEST(WalletEncryptionTests, OperationalRecordIsBoundToItsHash)
+TEST_F(WalletEncryptionTests, OperationalRecordIsBoundToItsHash)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -373,7 +427,7 @@ TEST(WalletEncryptionTests, OperationalRecordIsBoundToItsHash)
 // Loading it reads them, raises its minimum version so older versions refuse
 // it, and moves every record to the operational key; after that they read with
 // the wallet locked. A record that cannot be read is left as it is.
-TEST(WalletEncryptionTests, MasterKeyRecordsAreMovedToTheOperationalKey)
+TEST_F(WalletEncryptionTests, MasterKeyRecordsAreMovedToTheOperationalKey)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -455,7 +509,7 @@ TEST(WalletEncryptionTests, MasterKeyRecordsAreMovedToTheOperationalKey)
 
 // Encrypting a wallet also encrypts its shielded address book, and marks the
 // wallet as needing this version.
-TEST(WalletEncryptionTests, EncryptWalletEncryptsTheShieldedAddressBook)
+TEST_F(WalletEncryptionTests, EncryptWalletEncryptsTheShieldedAddressBook)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -491,7 +545,7 @@ TEST(WalletEncryptionTests, EncryptWalletEncryptsTheShieldedAddressBook)
 }
 
 // Encrypting a wallet replaces its key pool with a full one.
-TEST(WalletEncryptionTests, EncryptWalletFillsTheKeyPool)
+TEST_F(WalletEncryptionTests, EncryptWalletFillsTheKeyPool)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -506,7 +560,7 @@ TEST(WalletEncryptionTests, EncryptWalletFillsTheKeyPool)
 
 // A script or watch-only record whose content does not match its hash is
 // refused, as every other record type's is.
-TEST(WalletEncryptionTests, ScriptRecordsMustMatchTheirHash)
+TEST_F(WalletEncryptionTests, ScriptRecordsMustMatchTheirHash)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -540,7 +594,7 @@ TEST(WalletEncryptionTests, ScriptRecordsMustMatchTheirHash)
 
 // Deleting an address book entry of an encrypted wallet removes its stored
 // name, purpose and destination data, so it stays deleted after a restart.
-TEST(WalletEncryptionTests, DeletedAddressBookEntryStaysDeleted)
+TEST_F(WalletEncryptionTests, DeletedAddressBookEntryStaysDeleted)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -578,7 +632,7 @@ TEST(WalletEncryptionTests, DeletedAddressBookEntryStaysDeleted)
 
 // An address book record that cannot be read is skipped with a warning, and
 // adds no entry of its own.
-TEST(WalletEncryptionTests, UnreadableAddressBookRecordIsSkipped)
+TEST_F(WalletEncryptionTests, UnreadableAddressBookRecordIsSkipped)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -624,7 +678,7 @@ TEST(WalletEncryptionTests, UnreadableAddressBookRecordIsSkipped)
 
 // The move to the operational key covers every encrypted record type other
 // than the spending keys and the HD seed, and leaves those under the master key.
-TEST(WalletEncryptionTests, MoveCoversEveryRecordTypeButTheSpendingKeys)
+TEST_F(WalletEncryptionTests, MoveCoversEveryRecordTypeButTheSpendingKeys)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -708,7 +762,7 @@ TEST(WalletEncryptionTests, MoveCoversEveryRecordTypeButTheSpendingKeys)
 // pool key and creates no shielded address, though its records stay readable.
 // A key pool entry still under the master key is left out of the pool listing
 // while locked, and handed out once unlocked.
-TEST(WalletEncryptionTests, LockedWalletCreatesNoAddresses)
+TEST_F(WalletEncryptionTests, LockedWalletCreatesNoAddresses)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -774,7 +828,7 @@ TEST(WalletEncryptionTests, LockedWalletCreatesNoAddresses)
 // Wallets encrypted by earlier versions kept the shielded address book in
 // plaintext. Loading such a wallet and moving it encrypts those entries and
 // leaves no plaintext record; the entries load as before.
-TEST(WalletEncryptionTests, PlaintextAddressBookIsEncryptedOnLoad)
+TEST_F(WalletEncryptionTests, PlaintextAddressBookIsEncryptedOnLoad)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -844,7 +898,7 @@ public:
 
 // Every record a locked wallet writes, through the wallet's own writers, loads
 // again: each writer and its loader agree on the record and its type.
-TEST(WalletEncryptionTests, RecordsWrittenWhileLockedLoadAgain)
+TEST_F(WalletEncryptionTests, RecordsWrittenWhileLockedLoadAgain)
 {
     SelectParams(CBaseChainParams::TESTNET);
     const boost::filesystem::path dir = MakeTempDataDir();
@@ -952,4 +1006,1387 @@ TEST(WalletEncryptionTests, RecordsWrittenWhileLockedLoadAgain)
     EXPECT_EQ("shielded contact", reloaded.mapZAddressBook.at(libzcash::PaymentAddress(saplingAddress)).name);
     EXPECT_EQ(defaultKey.GetPubKey(), reloaded.vchDefaultKey);
     EXPECT_EQ(chain.saplingAccountCounter, reloaded.GetHDChain().saplingAccountCounter);
+}
+
+// Fails encryption partway through: a script that cannot be stored, or a
+// watch-only script whose store throws.
+class FailingEncryptionWallet : public CWallet
+{
+public:
+    explicit FailingEncryptionWallet(const std::string& filename) : CWallet(filename) {}
+    bool fThrow = false;
+    // Runs as encryption fails.
+    std::function<void()> onFailure;
+    bool AddCScript(const CScript& redeemScript) override
+    {
+        if (!IsCrypted())
+            return CWallet::AddCScript(redeemScript);
+        if (onFailure)
+            onFailure();
+        return false;
+    }
+    bool AddWatchOnly(const CScript& dest) override
+    {
+        if (fThrow && IsCrypted())
+            throw std::runtime_error("watch-only store failed");
+        return CWallet::AddWatchOnly(dest);
+    }
+};
+
+static int WalletFileUseCount(const std::string& filename)
+{
+    LOCK(bitdb->cs_db);
+    auto it = bitdb->mapFileUseCount.find(filename);
+    return it == bitdb->mapFileUseCount.end() ? 0 : it->second;
+}
+
+static std::string FileContents(const boost::filesystem::path& path)
+{
+    std::ifstream file(path.string(), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
+// Where a database metadata page holds the file id, and its size.
+static const size_t FILE_ID_OFFSET = 52;
+static const size_t FILE_ID_SIZE = 20;
+
+// contents with its file id replaced by other's in each metadata page where
+// other carries its own.
+static std::string WithFileIdOf(std::string contents, const std::string& other)
+{
+    if (contents.size() < FILE_ID_OFFSET + FILE_ID_SIZE || other.size() < FILE_ID_OFFSET + FILE_ID_SIZE)
+        return contents;
+    const std::string id = contents.substr(FILE_ID_OFFSET, FILE_ID_SIZE);
+    const std::string replacement = other.substr(FILE_ID_OFFSET, FILE_ID_SIZE);
+    for (size_t pos = contents.find(id); pos != std::string::npos; pos = contents.find(id, pos + FILE_ID_SIZE)) {
+        if (other.compare(pos, FILE_ID_SIZE, replacement) == 0)
+            contents.replace(pos, FILE_ID_SIZE, replacement);
+    }
+    return contents;
+}
+
+// After encryption failed partway, the wallet file is as it was before
+// encryption began, apart from a new file id, nothing the part-encrypted wallet does afterwards reaches
+// it, and the next start loads it unencrypted with what it held.
+static void ExpectUnencryptedWalletRestored(CWallet& wallet, const std::string& filename,
+                                            const std::string& before, const CScript& script, bool fWatchOnly)
+{
+    EXPECT_TRUE(wallet.HasFailedEncryption());
+    EXPECT_TRUE(wallet.GetKeptEncryptionBackup().empty());
+    // Restoring waits for every handle on the file to close, the encryption
+    // handle included.
+    EXPECT_EQ(0, WalletFileUseCount(filename));
+    const boost::filesystem::path path = bitdb->FilePath(filename);
+    const std::string restored = FileContents(path);
+    ASSERT_GE(restored.size(), FILE_ID_OFFSET + FILE_ID_SIZE);
+    // The restored copy has a new file id and is otherwise the same bytes.
+    EXPECT_NE(before.substr(FILE_ID_OFFSET, FILE_ID_SIZE), restored.substr(FILE_ID_OFFSET, FILE_ID_SIZE));
+    EXPECT_EQ(WithFileIdOf(before, restored), restored);
+
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        EXPECT_TRUE(wallet.SetBestChain(CBlockLocator(std::vector<uint256>{GetRandHash()}), 1));
+    }
+    EXPECT_FALSE(CWalletDB(filename).WriteName("address", "name"));
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("again")));
+    // A backup or rewrite would checkpoint the file, writing back any page
+    // cached from the part-encrypted file it replaced.
+    const boost::filesystem::path backup = path.parent_path() / ("backup_" + filename);
+    EXPECT_FALSE(BackupWallet(wallet, backup.string()));
+    EXPECT_FALSE(boost::filesystem::exists(backup));
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_EQ(restored, FileContents(path));
+    for (const auto& entry : boost::filesystem::directory_iterator(path.parent_path())) {
+        EXPECT_EQ(std::string::npos, entry.path().filename().string().find("unencrypted_walletbackup"));
+    }
+    EXPECT_FALSE(boost::filesystem::exists(bitdb->FilePath(filename + ".restore")));
+
+    // As on the next start. The restored copy has its own file id, so no page
+    // cached from the part-encrypted file is read back.
+    {
+        LOCK(bitdb->cs_db);
+        bitdb->setDetachedFiles.erase(filename);
+    }
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    EXPECT_FALSE(reloaded.IsCrypted());
+    LOCK(reloaded.cs_wallet);
+    HDSeed seed;
+    EXPECT_TRUE(reloaded.GetHDSeed(seed));
+    if (fWatchOnly) {
+        EXPECT_TRUE(reloaded.HaveWatchOnly(script));
+    } else {
+        EXPECT_TRUE(reloaded.HaveCScript(CScriptID(script)));
+    }
+}
+
+// The wallet file as encryption will find it.
+static std::string FileBeforeEncryption(const std::string& filename, const boost::filesystem::path& dir)
+{
+    const boost::filesystem::path copy = dir / ("before_" + filename);
+    EXPECT_TRUE(bitdb->BackupFile(filename, copy));
+    const std::string contents = FileContents(copy);
+    boost::filesystem::remove(copy);
+    return contents;
+}
+
+// An encryption that fails partway puts the unencrypted wallet file back.
+TEST_F(WalletEncryptionTests, FailedEncryptionRestoresTheUnencryptedWallet)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_encrypt_fails.dat";
+
+    FailingEncryptionWallet wallet(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    wallet.GenerateNewSeed();
+    CKey key;
+    key.MakeNewKey(true);
+    const CScript script = GetScriptForDestination(key.GetPubKey().GetID());
+    {
+        LOCK(wallet.cs_wallet);
+        ASSERT_TRUE(wallet.AddCScript(script));
+    }
+    const std::string before = FileBeforeEncryption(filename, dir);
+    ASSERT_FALSE(before.empty());
+
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("fails")));
+    ExpectUnencryptedWalletRestored(wallet, filename, before, script, false);
+}
+
+// An encryption that throws partway does the same, and the throw goes no
+// further.
+TEST_F(WalletEncryptionTests, ThrownEncryptionRestoresTheUnencryptedWallet)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_encrypt_throws.dat";
+
+    FailingEncryptionWallet wallet(filename);
+    wallet.fThrow = true;
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    wallet.GenerateNewSeed();
+    CKey key;
+    key.MakeNewKey(true);
+    const CScript script = GetScriptForDestination(key.GetPubKey().GetID());
+    {
+        LOCK(wallet.cs_wallet);
+        ASSERT_TRUE(wallet.AddWatchOnly(script));
+    }
+    const std::string before = FileBeforeEncryption(filename, dir);
+    ASSERT_FALSE(before.empty());
+
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("throws")));
+    ExpectUnencryptedWalletRestored(wallet, filename, before, script, true);
+}
+
+// Opens a database environment of its own in a folder for one test, so the
+// test can change that folder without touching the shared one.
+struct ScopedDbEnv
+{
+    std::shared_ptr<CDBEnv> saved = bitdb;
+    explicit ScopedDbEnv(const boost::filesystem::path& folder)
+    {
+        bitdb = std::make_shared<CDBEnv>();
+        ok = bitdb->Open(folder);
+    }
+    ~ScopedDbEnv()
+    {
+        bitdb->Flush(true);
+        bitdb = saved;
+    }
+    bool ok = false;
+};
+
+// Whether a read-only folder stops this process from creating files in it;
+// root, or a process allowed to override file permissions, is not stopped.
+static bool ReadOnlyFolderStopsUs(const boost::filesystem::path& folder)
+{
+    const boost::filesystem::path probe = folder / "probe";
+    if (chmod(folder.string().c_str(), S_IRUSR | S_IXUSR) != 0)
+        return false;
+    FILE* file = fopen(probe.string().c_str(), "w");
+    const bool fStopped = file == NULL;
+    if (file) {
+        fclose(file);
+        unlink(probe.string().c_str());
+    }
+    chmod(folder.string().c_str(), S_IRWXU);
+    return fStopped;
+}
+
+// When the unencrypted wallet cannot be put back either, its copy is kept and
+// named, so it can be moved into place before the next start.
+TEST_F(WalletEncryptionTests, UnrestorableWalletKeepsItsUnencryptedCopy)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    struct stat folderStat;
+    ASSERT_EQ(0, stat(dir.string().c_str(), &folderStat));
+    if (!ReadOnlyFolderStopsUs(dir)) {
+        std::cout << "Not run: a read-only folder does not stop this process" << std::endl;
+        chmod(dir.string().c_str(), folderStat.st_mode & 07777);
+        return;
+    }
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_encrypt_unrestorable.dat";
+    ASSERT_EQ((dir / filename).string(), bitdb->FilePath(filename).string());
+
+    // Puts the folder's mode back however the test ends.
+    struct RestoreMode {
+        const boost::filesystem::path& folder;
+        mode_t mode;
+        ~RestoreMode() { chmod(folder.string().c_str(), mode); }
+    } restoreMode{dir, static_cast<mode_t>(folderStat.st_mode & 07777)};
+
+    FailingEncryptionWallet wallet(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    wallet.GenerateNewSeed();
+    CKey key;
+    key.MakeNewKey(true);
+    {
+        LOCK(wallet.cs_wallet);
+        ASSERT_TRUE(wallet.AddCScript(GetScriptForDestination(key.GetPubKey().GetID())));
+    }
+    const std::string before = FileBeforeEncryption(filename, dir);
+    ASSERT_FALSE(before.empty());
+    // The database keeps writing through the descriptors it already has; only
+    // the restore, which creates its copy beside the file, is refused.
+    wallet.onFailure = [&dir]() { ASSERT_EQ(0, chmod(dir.string().c_str(), S_IRUSR | S_IXUSR)); };
+
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("unrestorable")));
+    chmod(dir.string().c_str(), S_IRWXU);
+    EXPECT_TRUE(wallet.HasFailedEncryption());
+    const std::string kept = wallet.GetKeptEncryptionBackup();
+    ASSERT_FALSE(kept.empty());
+    EXPECT_EQ(before, FileContents(kept));
+    EXPECT_FALSE(boost::filesystem::exists(dir / (filename + ".restore")));
+    EXPECT_FALSE(CWalletDB(filename).WriteName("address", "name"));
+}
+
+// Finds the copies a rewrite moved aside for a wallet file.
+static std::vector<boost::filesystem::path> CopiesMovedAside(const std::string& filename)
+{
+    const std::string prefix = filename + ".rewrite-";
+    std::vector<boost::filesystem::path> copies;
+    boost::system::error_code ec;
+    for (boost::filesystem::directory_iterator it(bitdb->FilePath(filename).parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().string().compare(0, prefix.size(), prefix) == 0)
+            copies.push_back(it->path());
+    }
+    return copies;
+}
+
+// Removes the files a test names however it ends, so a later run starts with
+// none of them.
+struct RemoveOnExit
+{
+    std::vector<boost::filesystem::path> paths;
+    ~RemoveOnExit()
+    {
+        boost::system::error_code ec;
+        for (const boost::filesystem::path& path : paths)
+            boost::filesystem::remove(path, ec);
+    }
+};
+
+// Removes the copies a rewrite moved aside for a wallet file however the test
+// ends.
+struct RemoveCopiesMovedAside
+{
+    const std::string filename;
+    ~RemoveCopiesMovedAside()
+    {
+        boost::system::error_code ec;
+        for (const boost::filesystem::path& path : CopiesMovedAside(filename))
+            boost::filesystem::remove(path, ec);
+    }
+};
+
+// Sets the mock time for one test.
+struct ScopedMockTime
+{
+    explicit ScopedMockTime(int64_t nTime) { SetMockTime(nTime); }
+    ~ScopedMockTime() { SetMockTime(0); }
+};
+
+// A copy an earlier rewrite left behind is not merged into the next one, but
+// it may be an earlier wallet: the rewrite moves it aside whole, and the next
+// start names it.
+TEST_F(WalletEncryptionTests, RewriteMovesAnEarlierCopyAside)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_rewrite_stale.dat";
+    ASSERT_EQ((dir / filename).string(), bitdb->FilePath(filename).string());
+    RemoveCopiesMovedAside removeCopies{filename};
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+    {
+        EncryptionTestDB stale(filename + ".rewrite", "cr+");
+        ASSERT_TRUE(stale.Write(std::string("stale"), 1));
+    }
+    bitdb->Flush(false);
+    const std::string earlierCopy = FileContents(bitdb->FilePath(filename + ".rewrite"));
+    ASSERT_FALSE(earlierCopy.empty());
+
+    ASSERT_TRUE(CDB::Rewrite(filename));
+    {
+        EncryptionTestDB db(filename);
+        EXPECT_FALSE(db.Exists(std::string("stale")));
+        EXPECT_TRUE(db.Exists(std::string("version")));
+    }
+    bitdb->Flush(false);
+    EXPECT_FALSE(boost::filesystem::exists(bitdb->FilePath(filename + ".rewrite")));
+    const std::vector<boost::filesystem::path> copies = CopiesMovedAside(filename);
+    ASSERT_EQ(1u, copies.size());
+    EXPECT_EQ(earlierCopy, FileContents(copies[0]));
+
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    EXPECT_TRUE(error.empty());
+    EXPECT_NE(std::string::npos, warning.find(copies[0].string()));
+    EXPECT_NE(std::string::npos, warning.find(bitdb->FilePath(filename).string()));
+}
+
+// A copy is never moved aside over a file already there under the name it
+// would take.
+TEST_F(WalletEncryptionTests, RewriteMovesAnEarlierCopyAsideUnderAFreeName)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_rewrite_taken.dat";
+    ASSERT_EQ((dir / filename).string(), bitdb->FilePath(filename).string());
+    RemoveCopiesMovedAside removeCopies{filename};
+    const int64_t nTime = 1700000000;
+    ScopedMockTime mockTime(nTime);
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+    {
+        EncryptionTestDB stale(filename + ".rewrite", "cr+");
+        ASSERT_TRUE(stale.Write(std::string("stale"), 1));
+    }
+    bitdb->Flush(false);
+    const std::string earlierCopy = FileContents(bitdb->FilePath(filename + ".rewrite"));
+    const boost::filesystem::path taken = bitdb->FilePath(strprintf("%s.rewrite-%d", filename, nTime));
+    std::ofstream(taken.string(), std::ios::binary) << "already here";
+
+    ASSERT_TRUE(CDB::Rewrite(filename));
+    EXPECT_EQ("already here", FileContents(taken));
+    EXPECT_EQ(earlierCopy, FileContents(bitdb->FilePath(strprintf("%s.rewrite-%d-1", filename, nTime))));
+    EXPECT_EQ(2u, CopiesMovedAside(filename).size());
+}
+
+// A wallet file that links to a file that is not there would open as a new,
+// empty one; a rewrite leaves the link alone.
+TEST_F(WalletEncryptionTests, RewriteRefusesALinkToAMissingFile)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_rewrite_dangling.dat";
+    const boost::filesystem::path pathWallet = bitdb->FilePath(filename);
+    ASSERT_EQ((dir / filename).string(), pathWallet.string());
+    const boost::filesystem::path target = dir / "wallet_rewrite_dangling_target.dat";
+    RemoveOnExit removeFiles{{pathWallet, target, bitdb->FilePath(filename + ".rewrite")}};
+    boost::filesystem::create_symlink(target, pathWallet);
+
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_TRUE(boost::filesystem::is_symlink(pathWallet));
+    EXPECT_FALSE(boost::filesystem::exists(target));
+    EXPECT_FALSE(boost::filesystem::exists(bitdb->FilePath(filename + ".rewrite")));
+}
+
+// A copy an interrupted rewrite left beside a wallet file that links to a
+// file that is not there may be the wallet; the start stops rather than
+// create a new wallet at the link.
+TEST_F(WalletEncryptionTests, LinkToAMissingWalletBesideARewriteCopyStopsTheStart)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_rewrite_dangling_copy.dat";
+    const boost::filesystem::path pathWallet = bitdb->FilePath(filename);
+    ASSERT_EQ((dir / filename).string(), pathWallet.string());
+    const boost::filesystem::path pathCopy = bitdb->FilePath(filename + ".rewrite");
+    const boost::filesystem::path target = dir / "wallet_rewrite_dangling_copy_target.dat";
+    RemoveOnExit removeFiles{{pathWallet, pathCopy, target}};
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+    bitdb->Flush(false);
+    boost::filesystem::rename(pathWallet, pathCopy);
+    boost::filesystem::create_symlink(target, pathWallet);
+
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    EXPECT_NE(std::string::npos, error.find(pathCopy.string()));
+    EXPECT_TRUE(boost::filesystem::exists(pathCopy));
+    EXPECT_TRUE(boost::filesystem::is_symlink(pathWallet));
+    EXPECT_FALSE(boost::filesystem::exists(target));
+}
+
+// Whether the data folder holds an unencrypted copy encryption made.
+static bool HasUnencryptedBackup(const boost::filesystem::path& folder)
+{
+    for (boost::filesystem::directory_iterator it(folder), end; it != end; ++it) {
+        if (it->path().filename().string().find("unencrypted_walletbackup") == 0)
+            return true;
+    }
+    return false;
+}
+
+// A rewrite that removed the file but could not rename its copy into place
+// leaves the copy as the only wallet. Nothing reopens the file as a new, empty
+// wallet, and the next start puts the copy back.
+TEST_F(WalletEncryptionTests, RewriteThatCannotFinishDetachesTheFile)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_unfinished.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    HDSeed seed;
+    {
+        ScopedDbEnv environment(dir);
+        ASSERT_TRUE(environment.ok);
+        ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+        {
+            CWallet wallet(filename);
+            bool fFirstRun;
+            ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+            wallet.GenerateNewSeed();
+            ASSERT_TRUE(wallet.GetHDSeed(seed));
+        }
+        bitdb->Flush(false);
+
+        bitdb->fFailNextRewriteRename = true;
+        EXPECT_FALSE(CDB::Rewrite(filename));
+        EXPECT_FALSE(bitdb->fFailNextRewriteRename);
+        EXPECT_TRUE(bitdb->IsDetached(filename));
+        EXPECT_FALSE(boost::filesystem::exists(pathWallet));
+        EXPECT_TRUE(boost::filesystem::exists(pathCopy));
+        {
+            CWalletDB db(filename, "cr+");
+            EXPECT_FALSE(db.WriteName("address", "name"));
+        }
+        EXPECT_FALSE(boost::filesystem::exists(pathWallet));
+    }
+
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    EXPECT_TRUE(error.empty());
+    EXPECT_TRUE(boost::filesystem::exists(pathWallet));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+}
+
+// A copy whose log positions cannot be reset could not be opened if it were
+// left in the file's place after the log is gone, so the rewrite removes it
+// and leaves the file as it was.
+TEST_F(WalletEncryptionTests, RewriteWhoseCopyCannotBeResetLeavesTheFile)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_unreset.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    HDSeed seed;
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+        ASSERT_TRUE(wallet.GetHDSeed(seed));
+    }
+    bitdb->Flush(false);
+
+    bitdb->strFailNextCheckpointLSN = filename + ".rewrite";
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_TRUE(bitdb->strFailNextCheckpointLSN.empty());
+    EXPECT_FALSE(bitdb->IsDetached(filename));
+    EXPECT_TRUE(boost::filesystem::exists(pathWallet));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    EXPECT_TRUE(CopiesMovedAside(filename).empty());
+
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+}
+
+// A failed copy that cannot be removed through the environment may leave
+// pages of it cached under its name, which a later copy there would be given.
+// It is removed anyway, and the file is not rewritten again until a restart.
+TEST_F(WalletEncryptionTests, RewriteWhoseCopyCannotBeRemovedIsNotTriedAgain)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_unremoved.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    HDSeed seed;
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+        ASSERT_TRUE(wallet.GetHDSeed(seed));
+    }
+    bitdb->Flush(false);
+
+    bitdb->strFailNextCheckpointLSN = filename + ".rewrite";
+    bitdb->fFailNextRewriteCopyRemove = true;
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_FALSE(bitdb->fFailNextRewriteCopyRemove);
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    EXPECT_FALSE(bitdb->IsDetached(filename));
+
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    EXPECT_TRUE(boost::filesystem::exists(pathWallet));
+
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+}
+
+// Writes a record straight into a closed wallet file, as a crafted or damaged
+// file may hold records the wallet never writes.
+static int PutRawRecord(const std::string& filename, const std::string& strKey, const std::string& strValue)
+{
+    Db file(bitdb->dbenv, 0);
+    int ret = file.open(NULL, filename.c_str(), "main", DB_BTREE, 0, 0);
+    if (ret == 0) {
+        Dbt datKey(const_cast<char*>(strKey.data()), strKey.size());
+        Dbt datValue(const_cast<char*>(strValue.data()), strValue.size());
+        ret = file.put(NULL, &datKey, &datValue, DB_NOOVERWRITE);
+    }
+    const int retClose = file.close(0);
+    return ret != 0 ? ret : retClose;
+}
+
+// Reads a record straight from a closed wallet file into strValue.
+static bool ReadRawRecord(const std::string& filename, const std::string& strKey, std::string& strValue)
+{
+    Db file(bitdb->dbenv, 0);
+    bool fFound = false;
+    if (file.open(NULL, filename.c_str(), "main", DB_BTREE, DB_RDONLY, 0) == 0) {
+        Dbt datKey(const_cast<char*>(strKey.data()), strKey.size());
+        Dbt datValue;
+        datValue.set_flags(DB_DBT_MALLOC);
+        fFound = file.get(NULL, &datKey, &datValue, 0) == 0;
+        if (fFound)
+            strValue.assign(static_cast<const char*>(datValue.get_data()), datValue.get_size());
+        free(datValue.get_data());
+    }
+    file.close(0);
+    return fFound;
+}
+
+static bool HasRawRecord(const std::string& filename, const std::string& strKey)
+{
+    std::string strValue;
+    return ReadRawRecord(filename, strKey, strValue);
+}
+
+// A record with an empty key or an empty value is copied like any other.
+TEST_F(WalletEncryptionTests, RewriteCopiesRecordsWithAnEmptyKeyOrValue)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_empty_key.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+    }
+    bitdb->Flush(false);
+    ASSERT_EQ(0, PutRawRecord(filename, "", "empty key"));
+    ASSERT_EQ(0, PutRawRecord(filename, "\x05" "empty", ""));
+
+    EXPECT_TRUE(CDB::Rewrite(filename));
+    EXPECT_FALSE(bitdb->IsDetached(filename));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    std::string strValue;
+    EXPECT_TRUE(ReadRawRecord(filename, "", strValue));
+    EXPECT_EQ("empty key", strValue);
+    strValue = "not read";
+    EXPECT_TRUE(ReadRawRecord(filename, "\x05" "empty", strValue));
+    EXPECT_EQ("", strValue);
+}
+
+// A key that starts with only part of the prefix being skipped is copied.
+TEST_F(WalletEncryptionTests, RewriteSkipsOnlyKeysWithTheWholePrefix)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_short_key.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+    }
+    bitdb->Flush(false);
+    const std::string strShort("\x04");
+    const std::string strPooled = std::string("\x04pool") + '\x01';
+    ASSERT_EQ(0, PutRawRecord(filename, strShort, "short"));
+    ASSERT_EQ(0, PutRawRecord(filename, strPooled, "pooled"));
+
+    EXPECT_TRUE(CDB::Rewrite(filename, "\x04pool"));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    std::string strValue;
+    EXPECT_TRUE(ReadRawRecord(filename, strShort, strValue));
+    EXPECT_EQ("short", strValue);
+    EXPECT_FALSE(HasRawRecord(filename, strPooled));
+}
+
+// A copy that fails once the records are copied into it is removed through
+// the environment, and the file, left as it was, can be rewritten again.
+TEST_F(WalletEncryptionTests, RewriteWhoseCopyFailsLeavesTheFile)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_partial.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    HDSeed seed;
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+        ASSERT_TRUE(wallet.GetHDSeed(seed));
+    }
+    bitdb->Flush(false);
+
+    bitdb->fFailNextRewriteCopy = true;
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_FALSE(bitdb->fFailNextRewriteCopy);
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    EXPECT_FALSE(bitdb->IsDetached(filename));
+    EXPECT_EQ(0u, bitdb->setRewriteRefused.count(filename));
+    EXPECT_TRUE(CopiesMovedAside(filename).empty());
+
+    EXPECT_TRUE(CDB::Rewrite(filename));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+}
+
+// A failed copy removed only from the folder is not created again by the
+// recovery that follows a crash.
+TEST_F(WalletEncryptionTests, RemovedRewriteCopyStaysRemovedAfterACrash)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_crash.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    const boost::filesystem::path pathCopy = dir / (filename + ".rewrite");
+    RemoveOnExit removeFiles{{pathWallet, pathCopy}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+    HDSeed seed;
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+        ASSERT_TRUE(wallet.GetHDSeed(seed));
+    }
+    bitdb->Flush(false);
+
+    bitdb->fFailNextRewriteCopy = true;
+    bitdb->fFailNextRewriteCopyRemove = true;
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_FALSE(bitdb->fFailNextRewriteCopyRemove);
+    ASSERT_FALSE(boost::filesystem::exists(pathCopy));
+
+    // Deleting the environment takes no checkpoint, so the log is left as a
+    // crash would leave it, and opening it again recovers from that log.
+    bitdb->Reset();
+    ASSERT_TRUE(bitdb->Open(dir));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+}
+
+static std::string AsString(const std::vector<unsigned char>& vch)
+{
+    return std::string(vch.begin(), vch.end());
+}
+
+// Salvage returns the records of the file and nothing after its last one. An
+// aggressive salvage also reads the unused space of each page, so it may return
+// more, or fail on what it finds there.
+TEST_F(WalletEncryptionTests, SalvageReturnsOnlyTheFilesRecords)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_salvage.dat";
+    RemoveOnExit removeFiles{{dir / filename}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    {
+        Db file(bitdb->dbenv, 0);
+        ASSERT_EQ(0, file.open(NULL, filename.c_str(), "main", DB_BTREE, DB_CREATE | DB_EXCL, 0));
+        EXPECT_EQ(0, file.close(0));
+    }
+    ASSERT_EQ(0, PutRawRecord(filename, "first", "one"));
+    ASSERT_EQ(0, PutRawRecord(filename, "second", "two"));
+    bitdb->Flush(false);
+
+    std::vector<CDBEnv::KeyValPair> vResult;
+    EXPECT_TRUE(bitdb->Salvage(filename, false, vResult));
+    ASSERT_EQ(2u, vResult.size());
+    EXPECT_EQ("first", AsString(vResult[0].first));
+    EXPECT_EQ("one", AsString(vResult[0].second));
+    EXPECT_EQ("second", AsString(vResult[1].first));
+    EXPECT_EQ("two", AsString(vResult[1].second));
+
+    std::vector<CDBEnv::KeyValPair> vAggressive;
+    bitdb->Salvage(filename, true, vAggressive);
+    std::map<std::string, std::string> mapAggressive;
+    for (const CDBEnv::KeyValPair& row : vAggressive) {
+        EXPECT_FALSE(row.first == std::vector<unsigned char>{0xDA} && row.second.empty());
+        mapAggressive[AsString(row.first)] = AsString(row.second);
+    }
+    EXPECT_EQ("one", mapAggressive["first"]);
+    EXPECT_EQ("two", mapAggressive["second"]);
+}
+
+// The cache clears each page it creates for a file before use, so none of what
+// its buffer held for another file, such as a wallet read before encryption,
+// is written into the new file's unused space.
+TEST_F(WalletEncryptionTests, NewPagesHoldNothingFromOtherFiles)
+{
+    const boost::filesystem::path dir = MakeTempDataDir();
+    const std::string strMarker = "PLAINTEXTMARKER";
+    {
+        // So small that the new file's pages reuse buffers the old file's held.
+        DbEnv env(DB_CXX_NO_EXCEPTIONS);
+        env.set_cachesize(0, 32 * 1024, 1);
+        env.set_flags(DB_AUTO_COMMIT, 1);
+        ASSERT_EQ(0, env.open(dir.string().c_str(),
+                              DB_CREATE | DB_INIT_LOCK | DB_INIT_LOG | DB_INIT_MPOOL |
+                                  DB_INIT_TXN | DB_THREAD | DB_PRIVATE,
+                              S_IRUSR | S_IWUSR));
+        {
+            Db old(&env, 0);
+            // A fixed page size, so every page fits the small cache whatever the
+            // filesystem's block size.
+            ASSERT_EQ(0, old.set_pagesize(4096));
+            ASSERT_EQ(0, old.open(NULL, "old.dat", "main", DB_BTREE, DB_CREATE, 0));
+            for (int i = 0; i < 2000; i++) {
+                const std::string strKey = strprintf("key%06d", i);
+                const std::string strValue = strprintf("%s-%06d-%s-%s", strMarker, i, strMarker, strMarker);
+                Dbt datKey(const_cast<char*>(strKey.data()), strKey.size());
+                Dbt datValue(const_cast<char*>(strValue.data()), strValue.size());
+                ASSERT_EQ(0, old.put(NULL, &datKey, &datValue, 0));
+            }
+            EXPECT_EQ(0, old.close(0));
+        }
+        {
+            // Read the old file while the new one is written, as a rewrite does.
+            Db old(&env, 0);
+            ASSERT_EQ(0, old.open(NULL, "old.dat", "main", DB_BTREE, DB_RDONLY, 0));
+            Db copy(&env, 0);
+            ASSERT_EQ(0, copy.set_pagesize(4096));
+            ASSERT_EQ(0, copy.open(NULL, "new.dat", "main", DB_BTREE, DB_CREATE | DB_EXCL, 0));
+            Dbc* pcursor = NULL;
+            ASSERT_EQ(0, old.cursor(NULL, &pcursor, 0));
+            Dbt datOldKey, datOldValue;
+            int i = 0;
+            while (pcursor->get(&datOldKey, &datOldValue, DB_NEXT) == 0) {
+                const std::string strKey = strprintf("n%06d", i);
+                const std::string strValue = strprintf("x%d", i++);
+                Dbt datKey(const_cast<char*>(strKey.data()), strKey.size());
+                Dbt datValue(const_cast<char*>(strValue.data()), strValue.size());
+                ASSERT_EQ(0, copy.put(NULL, &datKey, &datValue, 0));
+            }
+            EXPECT_EQ(2000, i);
+            pcursor->close();
+            EXPECT_EQ(0, copy.close(0));
+            EXPECT_EQ(0, old.close(0));
+        }
+        EXPECT_EQ(0, env.txn_checkpoint(0, 0, DB_FORCE));
+        EXPECT_EQ(0, env.close(0));
+    }
+
+    auto readAll = [](const boost::filesystem::path& path) {
+        std::ifstream file(path.string(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    ASSERT_NE(std::string::npos, readAll(dir / "old.dat").find(strMarker));
+    EXPECT_EQ(std::string::npos, readAll(dir / "new.dat").find(strMarker));
+}
+
+// The references btree writes for records too large for a page, and the items
+// it writes on internal pages, have unused padding bytes. They are cleared
+// before the item is built, so none of what the stack held, such as key
+// material from the code that saved the record, reaches the file.
+TEST_F(WalletEncryptionTests, LargeRecordsHoldNothingFromTheStack)
+{
+    const boost::filesystem::path dir = MakeTempDataDir();
+    // Small pages, so modest records go to overflow pages and the internal
+    // pages split often.
+    const u_int32_t nPageSize = 512;
+    const int nRecords = 3000;
+    {
+        DbEnv env(DB_CXX_NO_EXCEPTIONS);
+        env.set_cachesize(0, 1 << 20, 1);
+        env.set_flags(DB_AUTO_COMMIT, 1);
+        // The thousands of commits needn't each wait for the disk.
+        env.set_flags(DB_TXN_NOSYNC, 1);
+        ASSERT_EQ(0, env.open(dir.string().c_str(),
+                              DB_CREATE | DB_INIT_LOCK | DB_INIT_LOG | DB_INIT_MPOOL |
+                                  DB_INIT_TXN | DB_THREAD | DB_PRIVATE,
+                              S_IRUSR | S_IWUSR));
+        Db file(&env, 0);
+        ASSERT_EQ(0, file.set_pagesize(nPageSize));
+        ASSERT_EQ(0, file.open(NULL, "large.dat", "main", DB_BTREE, DB_CREATE, 0));
+        for (int i = 0; i < nRecords; i++) {
+            // Out of order, so pages split in the middle as well as at the end.
+            std::string strKey = strprintf("%08d", (i * 7919) % nRecords);
+            std::string strValue = strprintf("%d", i);
+            strKey.resize(200, 'k');
+            strValue.resize(200, 'v');
+            Dbt datKey(const_cast<char*>(strKey.data()), strKey.size());
+            Dbt datValue(const_cast<char*>(strValue.data()), strValue.size());
+            ASSERT_EQ(0, file.put(NULL, &datKey, &datValue, 0));
+        }
+        EXPECT_EQ(0, file.close(0));
+        EXPECT_EQ(0, env.txn_checkpoint(0, 0, DB_FORCE));
+        EXPECT_EQ(0, env.close(0));
+    }
+
+    // Page layout: the item count is at byte 20, the page type at byte 25 and
+    // the item offsets start at byte 26. An item's type is its byte 2. An
+    // overflow reference pads bytes 0, 1 and 3; an internal item pads byte 3
+    // and, when it refers to an overflow key, holds an overflow reference from
+    // byte 12.
+    const uint8_t nInternalPage = 3, nLeafPage = 5, nOverflowItem = 3;
+    std::ifstream stream((dir / "large.dat").string(), std::ios::binary);
+    std::vector<unsigned char> vchPage(nPageSize);
+    int nLeafOverflow = 0, nInternal = 0, nDirty = 0;
+    auto overflowIsClean = [](const unsigned char* pItem) {
+        return pItem[0] == 0 && pItem[1] == 0 && pItem[3] == 0;
+    };
+    while (stream.read(reinterpret_cast<char*>(vchPage.data()), nPageSize)) {
+        const uint8_t nType = vchPage[25];
+        if (nType != nInternalPage && nType != nLeafPage)
+            continue;
+        uint16_t nEntries;
+        memcpy(&nEntries, &vchPage[20], sizeof(nEntries));
+        for (uint16_t j = 0; j < nEntries; j++) {
+            uint16_t nOffset;
+            memcpy(&nOffset, &vchPage[26 + 2 * j], sizeof(nOffset));
+            // Small items, such as the database's name in the first page,
+            // may be shorter than the items checked.
+            ASSERT_LE(nOffset + 4u, nPageSize);
+            const unsigned char* pItem = &vchPage[nOffset];
+            const bool fOverflow = (pItem[2] & 0x7f) == nOverflowItem;
+            if (nType == nInternalPage || fOverflow)
+                ASSERT_LE(nOffset + 12u, nPageSize);
+            if (nType == nInternalPage && fOverflow)
+                ASSERT_LE(nOffset + 24u, nPageSize);
+            if (nType == nLeafPage) {
+                if (!fOverflow)
+                    continue;
+                nLeafOverflow++;
+                if (!overflowIsClean(pItem))
+                    nDirty++;
+            } else {
+                nInternal++;
+                if (pItem[3] != 0 || (fOverflow && !overflowIsClean(pItem + 12)))
+                    nDirty++;
+            }
+        }
+    }
+    // Every key and value is a reference, and the tree has many internal items.
+    EXPECT_EQ(2 * nRecords, nLeafOverflow);
+    EXPECT_GT(nInternal, 100);
+    EXPECT_EQ(0, nDirty);
+}
+
+// Once a clean shutdown has removed the log a file was written under, its log
+// positions may not reset, and saying so is what keeps a rewrite from putting
+// such a copy in the wallet file's place.
+TEST_F(WalletEncryptionTests, ResettingLogPositionsPastTheLogFails)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_unreset_copy.dat";
+    RemoveOnExit removeFiles{{dir / filename}};
+    {
+        ScopedDbEnv environment(dir);
+        ASSERT_TRUE(environment.ok);
+        ASSERT_EQ((dir / filename).string(), bitdb->FilePath(filename).string());
+        Db file(bitdb->dbenv, 0);
+        ASSERT_EQ(0, file.open(NULL, filename.c_str(), "main", DB_BTREE, DB_CREATE | DB_EXCL, 0));
+        CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+        ssKey << std::string("record");
+        Dbt datKey(&ssKey[0], ssKey.size());
+        Dbt datValue(&ssKey[0], ssKey.size());
+        EXPECT_EQ(0, file.put(NULL, &datKey, &datValue, DB_NOOVERWRITE));
+        EXPECT_EQ(0, file.close(0));
+    }
+
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    EXPECT_FALSE(bitdb->CheckpointLSN(filename));
+}
+
+// A backup whose log positions could not be reset may not open once the log
+// is gone, so none is made, and encryption, which needs one, does not start.
+TEST_F(WalletEncryptionTests, EncryptionWhoseBackupCannotBeResetDoesNotStart)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_backup_unreset.dat";
+    const boost::filesystem::path pathBackup = dir / "backup_unreset.dat";
+    RemoveOnExit removeFiles{{dir / filename, pathBackup}};
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    ASSERT_EQ((dir / filename).string(), bitdb->FilePath(filename).string());
+    CWallet wallet(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    wallet.GenerateNewSeed();
+    bitdb->Flush(false);
+
+    bitdb->strFailNextCheckpointLSN = filename;
+    EXPECT_FALSE(bitdb->BackupFile(filename, pathBackup));
+    EXPECT_TRUE(bitdb->strFailNextCheckpointLSN.empty());
+    EXPECT_FALSE(boost::filesystem::exists(pathBackup));
+
+    bitdb->strFailNextCheckpointLSN = filename;
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("unreset backup")));
+    EXPECT_TRUE(bitdb->strFailNextCheckpointLSN.empty());
+    EXPECT_FALSE(wallet.IsCrypted());
+    EXPECT_FALSE(wallet.HasFailedEncryption());
+    EXPECT_FALSE(wallet.IsWalletFileDetached());
+    EXPECT_FALSE(HasUnencryptedBackup(dir));
+    EXPECT_TRUE(CWalletDB(filename).WriteName("address", "name"));
+}
+
+// When encryption's final rewrite stops after removing the file, encryption
+// moves the encrypted copy into place itself. The file is complete, so no
+// unencrypted copy is kept, but nothing more is saved to it until a restart.
+TEST_F(WalletEncryptionTests, EncryptionWhoseRewriteCannotFinishNeedsARestart)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_encrypt_unfinished.dat";
+    const boost::filesystem::path pathWallet = dir / filename;
+    RemoveOnExit removeFiles{{pathWallet}};
+    const SecureString passphrase = Passphrase("unfinished rewrite");
+    HDSeed seed;
+    {
+        ScopedDbEnv environment(dir);
+        ASSERT_TRUE(environment.ok);
+        ASSERT_EQ(pathWallet.string(), bitdb->FilePath(filename).string());
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+        ASSERT_TRUE(wallet.GetHDSeed(seed));
+
+        bitdb->fFailNextRewriteRename = true;
+        EXPECT_TRUE(wallet.EncryptWallet(passphrase));
+        EXPECT_FALSE(bitdb->fFailNextRewriteRename);
+        EXPECT_TRUE(wallet.IsCrypted());
+        EXPECT_FALSE(wallet.HasFailedEncryption());
+        EXPECT_TRUE(wallet.IsWalletFileDetached());
+        EXPECT_TRUE(wallet.GetKeptEncryptionBackup().empty());
+        EXPECT_TRUE(boost::filesystem::exists(pathWallet));
+        EXPECT_FALSE(boost::filesystem::exists(dir / (filename + ".rewrite")));
+        EXPECT_FALSE(HasUnencryptedBackup(dir));
+    }
+
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    CWallet reloaded(filename);
+    ASSERT_EQ(DB_LOAD_CRYPTED, reloaded.InitalizeCryptedLoad());
+    reloaded.SetDBCrypted();
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadCryptedSeedFromDB());
+    ASSERT_TRUE(reloaded.OpenWallet(passphrase));
+    HDSeed reloadedSeed;
+    ASSERT_TRUE(reloaded.GetHDSeed(reloadedSeed));
+    EXPECT_TRUE(seed == reloadedSeed);
+    reloaded.seedEncyptionFP = reloadedSeed.EncryptionFingerprint();
+    bool fFirstRun;
+    EXPECT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    EXPECT_TRUE(reloaded.IsCrypted());
+}
+
+// A copy an interrupted restore left beside the wallet file holds the
+// unencrypted wallet; the next encryption removes it.
+TEST_F(WalletEncryptionTests, EncryptionRemovesAnInterruptedRestoreCopy)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    // The copy goes in this test's folder.
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_encrypt_stale_restore.dat";
+    const boost::filesystem::path copy = bitdb->FilePath(filename + ".restore");
+    ASSERT_EQ((dir / (filename + ".restore")).string(), copy.string());
+    std::ofstream(copy.string(), std::ios::binary) << "unencrypted";
+    ASSERT_TRUE(boost::filesystem::exists(copy));
+
+    CWallet wallet(filename);
+    CreateEncryptedWallet(wallet, Passphrase("stale restore"));
+    EXPECT_FALSE(boost::filesystem::exists(copy));
+}
+
+// Swaps in an in-memory database environment for one test.
+struct ScopedMockDbEnv
+{
+    std::shared_ptr<CDBEnv> saved = bitdb;
+    ScopedMockDbEnv()
+    {
+        bitdb = std::make_shared<CDBEnv>();
+        bitdb->MakeMock();
+    }
+    ~ScopedMockDbEnv() { bitdb = saved; }
+};
+
+// A wallet with no file is refused before anything changes. Under an
+// in-memory environment, where no backup is taken, nothing else would stop
+// it.
+TEST_F(WalletEncryptionTests, WalletWithoutAFileIsNotEncrypted)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    ScopedMockDbEnv mockEnvironment;
+    CWallet wallet;
+    ASSERT_TRUE(wallet.LoadHDSeed(HDSeed::Random(HD_WALLET_SEED_LENGTH)));
+    HDSeed seed;
+    ASSERT_TRUE(wallet.GetHDSeed(seed));
+    EXPECT_FALSE(wallet.EncryptWallet(Passphrase("no file")));
+    EXPECT_FALSE(wallet.IsCrypted());
+    EXPECT_FALSE(wallet.HasFailedEncryption());
+}
+
+// A rewrite stopped after removing the wallet file leaves its copy as the
+// only wallet. A later rewrite leaves it alone, and the next start puts it
+// back.
+TEST_F(WalletEncryptionTests, InterruptedRewriteIsPutBackAtStartup)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_interrupted.dat";
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+        wallet.GenerateNewSeed();
+    }
+    bitdb->Flush(false);
+    const boost::filesystem::path pathWallet = bitdb->FilePath(filename);
+    const boost::filesystem::path pathCopy = bitdb->FilePath(filename + ".rewrite");
+    boost::filesystem::rename(pathWallet, pathCopy);
+
+    EXPECT_FALSE(CDB::Rewrite(filename));
+    EXPECT_TRUE(boost::filesystem::exists(pathCopy));
+
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    EXPECT_TRUE(error.empty());
+    EXPECT_NE(std::string::npos, warning.find(pathCopy.string()));
+    EXPECT_TRUE(boost::filesystem::exists(pathWallet));
+    EXPECT_FALSE(boost::filesystem::exists(pathCopy));
+    CWallet reloaded(filename);
+    bool fFirstRun;
+    ASSERT_EQ(DB_LOAD_OK, reloaded.LoadWallet(fFirstRun));
+    HDSeed seed;
+    EXPECT_TRUE(reloaded.GetHDSeed(seed));
+}
+
+// A copy beside a wallet file that is there may be an earlier wallet; the
+// next start names it and leaves it.
+TEST_F(WalletEncryptionTests, RewriteCopyBesideTheWalletIsNamedAtStartup)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_rewrite_beside.dat";
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+    bitdb->Flush(false);
+    // Written as a rewrite writes its copy, and left before its log positions
+    // are reset, so opening it at startup would change them.
+    {
+        Db stale(bitdb->dbenv, 0);
+        ASSERT_EQ(0, stale.open(NULL, (filename + ".rewrite").c_str(), "main", DB_BTREE, DB_CREATE | DB_EXCL, 0));
+        CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+        ssKey << std::string("stale");
+        Dbt datKey(&ssKey[0], ssKey.size());
+        Dbt datValue(&ssKey[0], ssKey.size());
+        EXPECT_EQ(0, stale.put(NULL, &datKey, &datValue, DB_NOOVERWRITE));
+        EXPECT_EQ(0, stale.close(0));
+    }
+    const boost::filesystem::path pathCopy = bitdb->FilePath(filename + ".rewrite");
+    ASSERT_TRUE(boost::filesystem::exists(pathCopy));
+    const std::string copyBefore = FileContents(pathCopy);
+
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    EXPECT_TRUE(error.empty());
+    EXPECT_NE(std::string::npos, warning.find(pathCopy.string()));
+    // Left as it was: opening it would cache its pages under its file id,
+    // which a wallet file it was copied from shares.
+    EXPECT_EQ(copyBefore, FileContents(pathCopy));
+    EXPECT_TRUE(boost::filesystem::exists(bitdb->FilePath(filename)));
+    boost::filesystem::remove(pathCopy);
+}
+
+// When the copy an interrupted rewrite left cannot be moved into the missing
+// wallet file's place, the start stops rather than create a new wallet.
+TEST_F(WalletEncryptionTests, UnmovableRewriteCopyStopsTheStart)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    struct stat folderStat;
+    ASSERT_EQ(0, stat(dir.string().c_str(), &folderStat));
+    if (!ReadOnlyFolderStopsUs(dir)) {
+        std::cout << "Not run: a read-only folder does not stop this process" << std::endl;
+        chmod(dir.string().c_str(), folderStat.st_mode & 07777);
+        return;
+    }
+    ScopedDbEnv environment(dir);
+    ASSERT_TRUE(environment.ok);
+    const std::string filename = "wallet_rewrite_unmovable.dat";
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+    bitdb->Flush(false);
+    const boost::filesystem::path pathWallet = bitdb->FilePath(filename);
+    const boost::filesystem::path pathCopy = bitdb->FilePath(filename + ".rewrite");
+    boost::filesystem::rename(pathWallet, pathCopy);
+
+    // Puts the folder's mode back however the test ends.
+    struct RestoreMode {
+        const boost::filesystem::path& folder;
+        mode_t mode;
+        ~RestoreMode() { chmod(folder.string().c_str(), mode); }
+    } restoreMode{dir, static_cast<mode_t>(folderStat.st_mode & 07777)};
+    ASSERT_EQ(0, chmod(dir.string().c_str(), S_IRUSR | S_IXUSR));
+
+    std::string warning, error;
+    CWallet::Verify(filename, warning, error);
+    chmod(dir.string().c_str(), S_IRWXU);
+    EXPECT_NE(std::string::npos, error.find(pathCopy.string()));
+    EXPECT_TRUE(boost::filesystem::exists(pathCopy));
+    EXPECT_FALSE(boost::filesystem::exists(pathWallet));
+}
+
+// An unencrypted copy of the wallet left in the data folder is named at the
+// next start.
+TEST_F(WalletEncryptionTests, UnencryptedCopyIsNamedAtStartup)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    {
+        // Creates the wallet file.
+        CWalletDB opened("wallet_copy_warning.dat", "cr+");
+    }
+    // At startup no handle has the file open yet.
+    bitdb->Flush(false);
+    const boost::filesystem::path copy = bitdb->FilePath("unencrypted_walletbackup1.dat");
+    std::ofstream(copy.string(), std::ios::binary) << "unencrypted";
+
+    std::string warning, error;
+    CWallet::Verify("wallet_copy_warning.dat", warning, error);
+    // Other tests check this folder holds no such copy.
+    boost::filesystem::remove(copy);
+    EXPECT_NE(std::string::npos, warning.find(copy.string()));
+}
+
+// A transactional write refuses to run inside a transaction its caller has
+// open, which leaves the caller's writes in place.
+TEST_F(WalletEncryptionTests, TransactionalWriteLeavesTheCallersTransactionOpen)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_txn_nested.dat";
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+
+    {
+        EncryptionTestDB db(filename);
+        ASSERT_TRUE(db.TxnBegin());
+        ASSERT_TRUE(db.Write(std::string("callers"), 1));
+        EXPECT_FALSE(db.WriteTxn(std::string("nested"), 2, "test"));
+        EXPECT_TRUE(db.HasActiveTxn());
+        ASSERT_TRUE(db.TxnCommit());
+    }
+
+    EncryptionTestDB db(filename);
+    int value = 0;
+    EXPECT_TRUE(db.Read(std::string("callers"), value));
+    EXPECT_EQ(1, value);
+    EXPECT_FALSE(db.Exists(std::string("nested")));
+}
+
+// A record whose serialization throws.
+struct UnserializableRecord
+{
+    template <typename Stream>
+    void Serialize(Stream&) const
+    {
+        throw std::runtime_error("record cannot be serialized");
+    }
+};
+
+// A transactional write that throws aborts its transaction, so a later write
+// on the same handle is not swept into it and lost.
+TEST_F(WalletEncryptionTests, ThrownTransactionalWriteLeavesNoOpenTransaction)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const std::string filename = "wallet_txn_throws.dat";
+    {
+        CWallet wallet(filename);
+        bool fFirstRun;
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadWallet(fFirstRun));
+    }
+
+    {
+        EncryptionTestDB db(filename);
+        EXPECT_THROW(db.WriteTxn(std::string("unserializable"), UnserializableRecord(), "test"),
+                     std::runtime_error);
+        ASSERT_TRUE(db.Write(std::string("kept"), 1));
+    }
+
+    EncryptionTestDB db(filename);
+    int value = 0;
+    EXPECT_TRUE(db.Read(std::string("kept"), value));
+    EXPECT_EQ(1, value);
 }

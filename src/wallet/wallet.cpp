@@ -3204,6 +3204,11 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
 {
     LOCK2(cs_main, cs_wallet);
 
+    // A wallet whose file was detached by encryption follows the chain no
+    // further; the node is shutting down.
+    if (fWalletFileDetached)
+        return;
+
     try {
         if (added) {
             // The position is saved together with both trees, and must never
@@ -3506,6 +3511,13 @@ bool CWallet::CommitAutomatedTx(const CTransaction& tx) {
  */
 bool CWallet::SetBestChain(const CBlockLocator& loc, const int& height)
 {
+    // Encryption detached the file: after a failure it holds the restored
+    // unencrypted wallet, which nothing from this part-encrypted one is saved
+    // over; after a success whose last rewrite stopped short, nothing more is
+    // saved to it until a restart.
+    if (fWalletFileDetached)
+        return true;
+
     //Only execute in online mode, otherwise ignore this function
     //for cold storage offline mode
     if (nMaxConnections > 0 ) {
@@ -3932,6 +3944,111 @@ void CWallet::Flush(bool shutdown)
     bitdb->Flush(shutdown);
 }
 
+// A rewrite removes the wallet file and then renames its copy into place. If
+// it stopped between the two, the copy is the wallet; put it back. Starting
+// without it would create a new, empty wallet file, beside which the copy
+// would later be taken for a leftover, so failing to put it back stops the
+// start, as does not knowing whether either file is there. A copy beside a
+// wallet file that is there is reported, not removed: it may be an earlier
+// wallet.
+static void ResolveInterruptedRewrite(const std::string& strWalletFile, std::string& warningString, std::string& errorString)
+{
+    const boost::filesystem::path pathWallet = bitdb->FilePath(strWalletFile);
+    const boost::filesystem::path pathCopy = bitdb->FilePath(strWalletFile + ".rewrite");
+    bool fCopy = false;
+    bool fWalletFile = false;
+    const bool fCopyKnown = CDBEnv::CheckFileExists(pathCopy, fCopy);
+    if (fCopyKnown && !fCopy)
+        return;
+    if (!CDBEnv::CheckFileExists(pathWallet, fWalletFile)) {
+        errorString += strprintf(_("Cannot tell whether the wallet file %s is there, nor whether %s, left by an interrupted rewrite, "
+                                   "holds the wallet. Check both before starting again."), pathWallet.string(), pathCopy.string()) + "\n";
+        return;
+    }
+    // A link to a file that is not there would open as a new, empty wallet,
+    // beside the copy.
+    if (fWalletFile) {
+        boost::system::error_code ec;
+        if (!boost::filesystem::exists(boost::filesystem::status(pathWallet, ec)) || ec) {
+            errorString += strprintf(_("The wallet file %s links to a file that cannot be found, and %s, left by an interrupted rewrite, "
+                                       "may hold the wallet. Check both before starting again."), pathWallet.string(), pathCopy.string()) + "\n";
+            return;
+        }
+    }
+    if (!fCopyKnown) {
+        LogPrintf("Cannot check for %s, which an interrupted rewrite would leave\n", pathCopy.string());
+        if (!fWalletFile)
+            errorString += strprintf(_("The wallet file %s is missing, and it cannot be told whether %s, which an interrupted rewrite "
+                                       "would leave, holds the wallet. Check before starting again."), pathWallet.string(), pathCopy.string()) + "\n";
+        return;
+    }
+    if (fWalletFile) {
+        LogPrintf("%s, left by a rewrite that did not finish, is beside the wallet file\n", pathCopy.string());
+        // It is not opened here: through the database cache, a byte copy of
+        // the wallet file would share its file id and its cached pages. A copy
+        // left by a crash before its log positions were reset may not open
+        // once a clean shutdown has removed the log; it can be reset offline.
+        warningString += strprintf(_("%s, left by a wallet rewrite that did not finish, is in the data folder. It may be an earlier "
+                                     "copy of the wallet, unencrypted. If funds or keys are missing from the wallet, it may hold them: "
+                                     "stop, move %s elsewhere, and move the copy into its place. Otherwise, delete it."),
+                                   pathCopy.string(), pathWallet.string()) + "\n";
+        return;
+    }
+    boost::system::error_code ec;
+    boost::filesystem::rename(pathCopy, pathWallet, ec);
+    if (ec) {
+        LogPrintf("Cannot move %s, left by an interrupted rewrite, into place: %s\n", pathCopy.string(), ec.message());
+        errorString += strprintf(_("The wallet file %s is missing, and %s, left by an interrupted rewrite, holds the wallet but could not be "
+                                   "moved into its place. Move it there before starting again."), pathWallet.string(), pathCopy.string()) + "\n";
+        return;
+    }
+    // If the move is lost, the next start finds the copy again.
+    if (!CDBEnv::SyncFile(pathWallet))
+        LogPrintf("Cannot sync %s after moving it into place\n", pathWallet.string());
+    LogPrintf("Moved %s, left by an interrupted rewrite, into place\n", pathCopy.string());
+    warningString += strprintf(_("The wallet file %s was missing; it has been put back from %s, left by an interrupted rewrite."),
+                               pathWallet.string(), pathCopy.string()) + "\n";
+}
+
+// Names each copy of the wallet left in the data folder that may hold it
+// unencrypted: one encryption kept when it could not finish safely or left by
+// a crash, and one a rewrite moved aside because an earlier rewrite had left
+// it.
+static void WarnAboutUnencryptedCopies(const std::string& strWalletFile, std::string& warningString)
+{
+    const std::string strBackupPrefix = "unencrypted_walletbackup";
+    const std::string strAsidePrefix = strWalletFile + ".rewrite-";
+    const boost::filesystem::path pathWallet = bitdb->FilePath(strWalletFile);
+    const boost::filesystem::path folder = pathWallet.parent_path();
+    boost::system::error_code ec;
+    for (boost::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string strName = it->path().filename().string();
+        if (strName.compare(0, strBackupPrefix.size(), strBackupPrefix) == 0) {
+            LogPrintf("An unencrypted copy of the wallet is in the data folder: %s\n", it->path().string());
+            warningString += strprintf(_("An unencrypted copy of the wallet, %s, is in the data folder. "
+                                         "Once the wallet has loaded correctly, delete it."), it->path().string()) + "\n";
+        } else if (strName.compare(0, strAsidePrefix.size(), strAsidePrefix) == 0) {
+            LogPrintf("A copy left by an earlier wallet rewrite is in the data folder: %s\n", it->path().string());
+            warningString += strprintf(_("%s, left by a wallet rewrite that did not finish, is in the data folder. It may be an earlier "
+                                         "copy of the wallet, unencrypted. If funds or keys are missing from the wallet, it may hold them: "
+                                         "stop, move %s elsewhere, and move the copy into its place. Otherwise, delete it."),
+                                       it->path().string(), pathWallet.string()) + "\n";
+        }
+    }
+}
+
+// Removes the copy a restore writes beside the wallet file, left behind if
+// the process stopped partway. It holds the unencrypted wallet.
+static void RemoveStaleRestoreCopy(const std::string& strWalletFile)
+{
+    const boost::filesystem::path pathCopy = bitdb->FilePath(strWalletFile + ".restore");
+    boost::system::error_code ec;
+    if (boost::filesystem::remove(pathCopy, ec))
+        LogPrintf("Removed the unencrypted copy %s left by an interrupted restore\n", pathCopy.string());
+    else if (ec)
+        LogPrintf("Cannot remove the unencrypted copy %s left by an interrupted restore: %s\n", pathCopy.string(), ec.message());
+}
+
 /**
  * @brief Verify the integrity of a wallet file
  * @param walletFile Name of the wallet file to verify
@@ -3972,6 +4089,12 @@ bool CWallet::Verify(const string& walletFile, string& warningString, string& er
         }
     }
 
+    RemoveStaleRestoreCopy(walletFile);
+    ResolveInterruptedRewrite(walletFile, warningString, errorString);
+    if (!errorString.empty())
+        return true;
+    WarnAboutUnencryptedCopies(walletFile, warningString);
+
     if (GetBoolArg("-salvagewallet", false))
     {
         // Recover readable keypairs:
@@ -3979,7 +4102,7 @@ bool CWallet::Verify(const string& walletFile, string& warningString, string& er
             return false;
     }
 
-    if (boost::filesystem::exists(GetDataDir() / walletFile))
+    if (boost::filesystem::exists(bitdb->FilePath(walletFile)))
     {
         CDBEnv::VerifyResult r = bitdb->Verify(walletFile, CWalletDB::Recover);
         if (r == CDBEnv::RECOVER_OK)
@@ -5927,13 +6050,25 @@ bool CWallet::DecryptArchivedIronwoodOutpoint(const uint256& chash, const std::v
  * 
  * Returns false if wallet is already encrypted or HD seed is missing.
  * This is a one-way operation - wallets cannot be unencrypted.
+ *
+ * Records are replaced one at a time, so a copy of the unencrypted file is
+ * taken first. If encryption then fails or throws, the copy is put back and
+ * the file detached: the wallet in memory is part encrypted and must not
+ * write to it. HasFailedEncryption() then reports true, and the caller shuts
+ * down so the next start loads the unencrypted wallet.
  */
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 {
     LOCK2(cs_wallet, cs_KeyStore);
 
-    if (IsCrypted())
+    if (IsCrypted() || fEncryptionFailed)
         return false;
+
+    // Encryption writes every record back to the wallet file.
+    if (!fFileBacked) {
+        LogPrintf("EncryptWallet(): the wallet has no file to encrypt\n");
+        return false;
+    }
 
     HDSeed seed;
     if (!GetHDSeed(seed)) {
@@ -5987,16 +6122,127 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     if (!crypter.Encrypt(vMasterKey, kMasterKey.vchCryptedKey))
         return false;
 
+    // An in-memory database has no file to copy; it is only detached.
+    const bool fBackup = !bitdb->IsMock();
+    const boost::filesystem::path pathBackup = bitdb->FilePath(strprintf("unencrypted_walletbackup%d.dat", GetTime()));
+    if (fBackup) {
+        RemoveStaleRestoreCopy(strWalletFile);
+        // The copy must survive a power loss once the wallet file starts to
+        // change. One that failed partway would leave part of the unencrypted
+        // wallet behind.
+        if (!bitdb->BackupFile(strWalletFile, pathBackup) || !CDBEnv::SyncFile(pathBackup)) {
+            boost::system::error_code ec;
+            boost::filesystem::remove(pathBackup, ec);
+            LogPrintf("EncryptWallet(): backing up the unencrypted wallet failed\n");
+            return false;
+        }
+    }
+
+    bool fEncrypted = false;
+    try {
+        fEncrypted = EncryptWalletINTERNAL(strWalletPassphrase, seed, vMasterKey, kMasterKey);
+    } catch (const std::exception& e) {
+        LogPrintf("EncryptWallet(): %s\n", e.what());
+    } catch (...) {
+        LogPrintf("EncryptWallet(): unknown exception\n");
+    }
+
+    if (fEncrypted) {
+        if (fBackup) {
+            // The final rewrite writes a ".rewrite" copy, removes the file and
+            // renames the copy into its place. A rewrite that stopped between
+            // the two detaches the file, so nothing more of this wallet is
+            // saved to it this run; finish the move, and the encrypted file is
+            // complete. If the file is still missing, the unencrypted copy is
+            // the only wallet file there is.
+            const bool fRewriteStopped = bitdb->IsDetached(strWalletFile);
+            const boost::filesystem::path pathWallet = bitdb->FilePath(strWalletFile);
+            bool fWalletFile = false;
+            const bool fWalletFileKnown = CDBEnv::CheckFileExists(pathWallet, fWalletFile);
+            if (fWalletFileKnown && !fWalletFile) {
+                boost::system::error_code ec;
+                boost::filesystem::rename(bitdb->FilePath(strWalletFile + ".rewrite"), pathWallet, ec);
+                fWalletFile = !ec;
+                if (fWalletFile)
+                    LogPrintf("EncryptWallet(): moved the rewritten wallet file into place\n");
+            }
+            const bool fSynced = fWalletFileKnown && fWalletFile && CDBEnv::SyncFile(pathWallet);
+            if (fSynced) {
+                boost::system::error_code ecRemove;
+                boost::filesystem::remove(pathBackup, ecRemove);
+                if (ecRemove)
+                    LogPrintf("EncryptWallet(): removing the unencrypted copy %s failed: %s\n", pathBackup.string(), ecRemove.message());
+                if (fRewriteStopped) {
+                    fWalletFileDetached = true;
+                    LogPrintf("EncryptWallet(): the encrypted wallet file is in place, but nothing more is saved to it until a restart\n");
+                }
+            } else if (fRewriteStopped || (fWalletFileKnown && !fWalletFile)) {
+                // Nothing of this wallet may be saved until the copy is moved
+                // into place.
+                fWalletFileDetached = true;
+                bitdb->DetachFile(strWalletFile);
+                LOCK(cs_wallet);
+                strEncryptionBackupKept = pathBackup.string();
+                LogPrintf("EncryptWallet(): the encrypted wallet file could not be saved safely; the unencrypted wallet is kept at %s\n", strEncryptionBackupKept);
+            } else {
+                // Not known to be missing, so nothing is reported; the copy is
+                // only kept.
+                LogPrintf("EncryptWallet(): cannot check or sync the encrypted wallet file; the unencrypted wallet is kept at %s\n", pathBackup.string());
+            }
+        }
+        NotifyStatusChanged(this);
+        return true;
+    }
+
+    fEncryptionFailed = true;
+    fWalletFileDetached = true;
+    if (!fBackup) {
+        bitdb->DetachFile(strWalletFile);
+        return false;
+    }
+
+    LogPrintf("EncryptWallet(): encryption failed; restoring the unencrypted wallet from %s\n", pathBackup.string());
+    if (bitdb->RestoreFileAndDetach(strWalletFile, pathBackup)) {
+        boost::system::error_code ec;
+        boost::filesystem::remove(pathBackup, ec);
+        if (ec)
+            LogPrintf("EncryptWallet(): removing the unencrypted copy %s failed: %s\n", pathBackup.string(), ec.message());
+        LogPrintf("EncryptWallet(): the unencrypted wallet has been restored\n");
+    } else {
+        LOCK(cs_wallet);
+        strEncryptionBackupKept = pathBackup.string();
+        LogPrintf("EncryptWallet(): the unencrypted wallet could not be restored; a copy is kept at %s\n", strEncryptionBackupKept);
+    }
+    return false;
+}
+
+bool CWallet::EncryptWalletINTERNAL(const SecureString& strWalletPassphrase, const HDSeed& seed,
+                                    const CKeyingMaterial& vMasterKey, const CMasterKey& kMasterKey)
+{
+    AssertLockHeld(cs_wallet);
+    AssertLockHeld(cs_KeyStore);
+
     {
         mapMasterKeys[++nMasterKeyMaxID] = kMasterKey;
-        if (fFileBacked)
-        {
-            if (!pwalletdbEncryption) {
-                delete pwalletdbEncryption;
-                pwalletdbEncryption = NULL;
+
+        // Every exit, including a failure or a throw, closes the encryption
+        // handle. Closing aborts any write left open on it and releases the
+        // file, which backups and the rewrite below wait for.
+        struct EncryptionHandle {
+            CWalletDB*& pwalletdb;
+            void Close() noexcept {
+                delete pwalletdb;
+                pwalletdb = NULL;
             }
-            pwalletdbEncryption = new CWalletDB(strWalletFile);
-            pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
+            ~EncryptionHandle() noexcept { Close(); }
+        } encryptionHandle{pwalletdbEncryption};
+
+        pwalletdbEncryption = new CWalletDB(strWalletFile);
+        // Without the stored master key nothing encrypted below could be
+        // decrypted again.
+        if (!pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey)) {
+            LogPrintf("Writing the master key failed!!!\n");
+            return false;
         }
 
         // Records under the operational key need a version that can read
@@ -6326,11 +6572,17 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         mapIronwoodSpendingKeys.clear();
 
         //Write Crypted statuses
-        SetWalletCrypted(pwalletdbEncryption);
+        if (!SetWalletCrypted(pwalletdbEncryption)) {
+            LogPrintf("Writing the encrypted status failed!!!\n");
+            return false;
+        }
         SetDBCrypted();
 
         // Encryption was introduced in version 0.4.0
-        SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
+        if (!SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true)) {
+            LogPrintf("Writing the encryption version failed!!!\n");
+            return false;
+        }
 
         // Every record is under the operational key.
         if (!pwalletdbEncryption->WriteOperationalKeyMigrated()) {
@@ -6338,9 +6590,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             return false;
         }
 
-        delete pwalletdbEncryption;
-        pwalletdbEncryption = NULL;
-
+        encryptionHandle.Close();
 
         Lock();
         Unlock(strWalletPassphrase);
@@ -6349,10 +6599,10 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
         // bits of the unencrypted private key in slack space in the database file.
-        CDB::Rewrite(strWalletFile);
+        if (!CDB::Rewrite(strWalletFile))
+            LogPrintf("Rewriting the encrypted wallet file failed!!!\n");
 
     }
-    NotifyStatusChanged(this);
 
     return true;
 }
@@ -10313,7 +10563,7 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
     std::set<SaplingPaymentAddress> saplingAddressesFound;
     std::set<IronwoodPaymentAddress> ironwoodAddressesFound;
 
-    bool fWalletLocked = false;
+    bool fScanDeclined = false;
     try {
         // A rescan is heavy work, so only the wallet's owner starts one: an
         // encrypted wallet must be unlocked, even though saving what the scan
@@ -10322,8 +10572,13 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
         // cs_wallet, such as the GUI's rescan, can find it locked by the time
         // the scan starts.
         if (IsCrypted() && (IsLocked() || IsWalletDataLocked())) {
-            fWalletLocked = true;
+            fScanDeclined = true;
             throw std::runtime_error("the wallet is locked");
+        }
+        // With the wallet file detached nothing the scan finds could be saved.
+        if (fWalletFileDetached) {
+            fScanDeclined = true;
+            throw std::runtime_error("the wallet file is detached");
         }
 
         CBlockIndex* pindex = pindexStart;
@@ -10485,7 +10740,7 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
         if (LockOnFinish && IsCrypted()) {
             Lock();
         }
-        if (fWalletLocked) {
+        if (fScanDeclined) {
             LogPrintf("Wallet rescan declined: %s\n", error.what());
         } else {
             ReportWalletSaveFailure(strprintf(_("Wallet rescan failed: %s. Check disk space and debug.log before restarting."), error.what()));

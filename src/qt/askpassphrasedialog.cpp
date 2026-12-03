@@ -1,4 +1,5 @@
 // Copyright (c) 2011-2016 The Bitcoin Core developers
+// Copyright (c) 2026 Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -10,6 +11,7 @@
 #include "ui_askpassphrasedialog.h"
 
 #include "guiconstants.h"
+#include "init.h"
 #include "walletmodel.h"
 
 #include "support/allocators/secure.h"
@@ -121,17 +123,62 @@ void AskPassphraseDialog::accept()
         {
             if(newpass1 == newpass2)
             {
-                if(model->setWalletEncrypted(true, newpass1))
+                const bool fEncrypted = model->setWalletEncrypted(true, newpass1);
+                if(fEncrypted && !model->keptEncryptionBackup().isEmpty())
                 {
+                    // Encrypted, but the encrypted file could not be saved
+                    // safely; the unencrypted copy is the wallet to keep.
+                    QMessageBox::critical(this, tr("Encrypted wallet not saved"),
+                                         tr("The wallet was encrypted, but the encrypted wallet file could not be saved safely. "
+                                            "%1 will now shut down. <b>Before starting it again</b>, move<br><br>%2<br><br>"
+                                            "to %3 in the same folder, then encrypt the wallet again.").arg(tr(PACKAGE_NAME), model->keptEncryptionBackup().toHtmlEscaped(), model->walletFileName().toHtmlEscaped()));
+                    StartShutdown();
+                }
+                else if(fEncrypted && model->walletFileDetached())
+                {
+                    // The encrypted file is complete, but nothing more is
+                    // saved to it until a restart.
                     QMessageBox::warning(this, tr("Wallet encrypted"),
                                          "<qt>" +
+                                         tr("The wallet has been encrypted. %1 will now shut down; start it again to keep using the wallet.").arg(tr(PACKAGE_NAME)) +
+                                         "<br><br>" +
                                          tr("Remember that encrypting your wallet cannot fully protect "
-                                         "your coins from being stolen by malware infecting your computer.").arg(tr(PACKAGE_NAME)) +
+                                         "your coins from being stolen by malware infecting your computer.") +
                                          "<br><br><b>" +
                                          tr("IMPORTANT: Any previous backups you have made of your wallet file "
                                          "should be destroyed. If somebody gains access to an unencrypted wallet "
                                          "file they can spend your coins from it. "
                                          "</b></qt>"));
+                    StartShutdown();
+                }
+                else if(fEncrypted)
+                {
+                    QMessageBox::warning(this, tr("Wallet encrypted"),
+                                         "<qt>" +
+                                         tr("Remember that encrypting your wallet cannot fully protect "
+                                         "your coins from being stolen by malware infecting your computer.") +
+                                         "<br><br><b>" +
+                                         tr("IMPORTANT: Any previous backups you have made of your wallet file "
+                                         "should be destroyed. If somebody gains access to an unencrypted wallet "
+                                         "file they can spend your coins from it. "
+                                         "</b></qt>"));
+                }
+                else if (model->hasFailedEncryption())
+                {
+                    // The wallet in memory is part encrypted. The message comes
+                    // first: once shutdown is requested the application quits.
+                    const QString kept = model->keptEncryptionBackup();
+                    if (kept.isEmpty()) {
+                        QMessageBox::critical(this, tr("Wallet encryption failed"),
+                                             tr("Wallet encryption failed partway, so the unencrypted wallet file has been put back. "
+                                                "%1 will now shut down; start it again to use the unencrypted wallet.").arg(tr(PACKAGE_NAME)));
+                    } else {
+                        QMessageBox::critical(this, tr("Wallet encryption failed"),
+                                             tr("Wallet encryption failed partway, and the unencrypted wallet file could not be put back safely. "
+                                                "%1 will now shut down. <b>Before starting it again</b>, move<br><br>%2<br><br>"
+                                                "to replace %3 in the same folder.").arg(tr(PACKAGE_NAME), kept.toHtmlEscaped(), model->walletFileName().toHtmlEscaped()));
+                    }
+                    StartShutdown();
                 }
                 else
                 {

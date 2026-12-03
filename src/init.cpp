@@ -1929,7 +1929,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (!warningString.empty())
             InitWarning(warningString);
         if (!errorString.empty())
-            return InitError(warningString);
+            return InitError(errorString);
 
     } // (!fDisableWallet)
 #endif // ENABLE_WALLET
@@ -2457,6 +2457,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 }
             }
         }
+
+        // A rewrite during loading that removed the wallet file but could not
+        // put its copy in place leaves nothing to save to. The next start puts
+        // the copy back.
+        if (bitdb->IsDetached(strWalletFile))
+            return InitError(strprintf(_("Rewriting the wallet file %s did not finish; it is left in %s. Restart to put it back."),
+                                       strWalletFile, strWalletFile + ".rewrite"));
 
         bool fInitializeArcTx = true;
         // Run arc tx validation for both DB_LOAD_OK and DB_NONCRITICAL_ERROR —

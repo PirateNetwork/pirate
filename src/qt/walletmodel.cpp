@@ -1103,6 +1103,26 @@ bool WalletModel::setWalletEncrypted(bool encrypted, const SecureString &passphr
     }
 }
 
+bool WalletModel::hasFailedEncryption() const
+{
+    return wallet->HasFailedEncryption();
+}
+
+QString WalletModel::keptEncryptionBackup() const
+{
+    return QString::fromStdString(wallet->GetKeptEncryptionBackup());
+}
+
+bool WalletModel::walletFileDetached() const
+{
+    return wallet->IsWalletFileDetached();
+}
+
+QString WalletModel::walletFileName() const
+{
+    return QString::fromStdString(wallet->strWalletFile);
+}
+
 void WalletModel::getWalletChainHeights(int &walletHeight, int &chainHeight) {
     walletHeight = wallet->walletHeight;
     chainHeight = wallet->chainHeight;

@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -28,6 +29,7 @@
 #include "version.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -55,14 +57,38 @@ private:
     // Don't change into boost::filesystem::path, as that can result in
     // shutdown problems/crashes caused by a static initialized internal pointer.
     std::string strPath;
+    // Where the environment writes its errors; closed with the environment.
+    FILE* pErrorFile = nullptr;
 
     void EnvShutdown();
+    void CloseErrorFile();
+    // Reset without taking cs_db, for the constructor, which may run before
+    // the lock-order checks are set up.
+    void ResetUnlocked();
 
 public:
     mutable CCriticalSection cs_db;
     DbEnv *dbenv = nullptr;
     std::map<std::string, int> mapFileUseCount;
     std::map<std::string, Db*> mapDb;
+    // Files no handle may open again this run. Opening one yields a handle
+    // with no database, on which every read and write fails.
+    std::set<std::string> setDetachedFiles;
+    // Tests only: the next rewrite removes the file but does not rename its
+    // copy into place, as when the rename fails.
+    bool fFailNextRewriteRename = false;
+    // Files not rewritten again this run: a failed copy of one could not be
+    // removed through the environment, so pages of it may still be cached
+    // under the copy's name, and would be written into a new copy there.
+    std::set<std::string> setRewriteRefused;
+    // Tests only, set while no other thread uses the environment: the next
+    // reset of this file's log positions fails, as when its log is gone.
+    std::string strFailNextCheckpointLSN;
+    // Tests only: removing the next rewrite's failed copy through the
+    // environment fails.
+    bool fFailNextRewriteCopyRemove = false;
+    // Tests only: the next rewrite fails once its records are copied.
+    bool fFailNextRewriteCopy = false;
 
     CDBEnv();
     ~CDBEnv();
@@ -95,10 +121,34 @@ public:
     bool Open(const boost::filesystem::path& path);
     void Close();
     void Flush(bool fShutdown);
-    void CheckpointLSN(const std::string& strFile);
+    /** Checkpoints the log and resets strFile's log positions, so the file
+     *  opens without the log; false when they could not be reset. */
+    bool CheckpointLSN(const std::string& strFile);
 
     void CloseDb(const std::string& strFile);
     bool RemoveDb(const std::string& strFile);
+
+    /** Flushes a file, and the directory entry naming it, to disk. */
+    static bool SyncFile(const boost::filesystem::path& path);
+    /** Sets fExists to whether path exists (a link counts, whether or not its
+     *  target does); false when that cannot be told. */
+    static bool CheckFileExists(const boost::filesystem::path& path, bool& fExists);
+    /** Where strFile lives: the environment's own directory. */
+    boost::filesystem::path FilePath(const std::string& strFile) const;
+    /** Whether strFile has been detached this run. */
+    bool IsDetached(const std::string& strFile) const;
+    /** Closes strFile once no handle has it open and detaches it. */
+    void DetachFile(const std::string& strFile);
+    /** Copies strFile to pathDest once no handle has it open. A detached
+     *  file is refused: checkpointing it could write cached pages over it. */
+    bool BackupFile(const std::string& strFile, const boost::filesystem::path& pathDest);
+    /**
+     * Replaces strFile with pathSource once no handle has it open, then
+     * detaches strFile so nothing writes to it again this run. It is detached
+     * even when the copy fails. The copy is synced to disk and given a new
+     * file id, so no page cached from the file it replaced can match it.
+     */
+    bool RestoreFileAndDetach(const std::string& strFile, const boost::filesystem::path& pathSource);
 
     DbTxn* TxnBegin(int flags = DB_TXN_SYNC)
     {
@@ -295,6 +345,9 @@ protected:
     }
 
 public:
+    bool IsOpen() const { return pdb != NULL; }
+    bool HasActiveTxn() const { return activeTxn != NULL; }
+
     bool TxnBegin()
     {
         if (!pdb || activeTxn)

@@ -168,6 +168,26 @@ protected:
         bool txnWrite = false;
         int retries = 0;
 
+        // A detached file has no database to retry against.
+        if (!database.IsOpen())
+            return false;
+        // The first failed begin below aborts whatever transaction is open on
+        // the handle, which would discard a caller's uncommitted writes.
+        if (database.HasActiveTxn()) {
+            LogPrintf("%s: a transaction is already open on this handle\n", calling);
+            return false;
+        }
+
+        // A throw from the write leaves its transaction open on the handle,
+        // where later writes would join it and be lost when it is aborted.
+        // Abort it on the way out; once committed there is nothing to abort.
+        struct TransactionGuard {
+            DB& db;
+            ~TransactionGuard() noexcept {
+                try { db.TxnAbort(); } catch (...) {}
+            }
+        } transaction{database};
+
         while(!txnWrite) {
             //Writing transaction to the database
             if(!database.TxnBegin()) {

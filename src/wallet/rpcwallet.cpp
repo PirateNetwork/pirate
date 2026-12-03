@@ -2646,35 +2646,32 @@ UniValue encryptwallet(const UniValue& params, bool fHelp, const CPubKey& mypk)
             "encryptwallet <passphrase>\n"
             "Encrypts the wallet with <passphrase>.");
 
-    auto nTime = GetTime();
-    std::string walletFile = pwalletMain->strWalletFile;
-    std::string fileBackup = "unencrypted_walletbackup" + std::to_string(nTime) + ".dat";
-    boost::filesystem::path pathBackup = GetDataDir() / fileBackup;
-    boost::filesystem::path pathWallet = GetDataDir() / walletFile;
-
-    bitdb->Flush(false);
-    if (!BackupWallet(*pwalletMain, pathBackup.string()))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Wallet backup failed!");
-
     if (!pwalletMain->EncryptWallet(strWalletPass)) {
-        bitdb->Flush(false);
+        if (!pwalletMain->HasFailedEncryption())
+            throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
 
-        // Flush log data to the dat file
-        bitdb->CloseDb(walletFile);
-        bitdb->CheckpointLSN(walletFile);
-        bitdb->mapFileUseCount.erase(walletFile);
-
-        //replace the file with the previous backup
-        boost::filesystem::remove(pathWallet);
-        copy_file(pathBackup, pathWallet, boost::filesystem::copy_options::overwrite_existing);
-        boost::filesystem::remove(pathBackup);
-
-        //shutdown
+        // The wallet in memory is part encrypted; only a restart loads the
+        // restored unencrypted wallet.
         StartShutdown();
+        const std::string strKept = pwalletMain->GetKeptEncryptionBackup();
+        if (!strKept.empty())
+            return "wallet encryption failed and the unencrypted wallet could not be put back safely; Pirate server stopping. "
+                   "Before restarting, move " + strKept + " to replace " + pwalletMain->strWalletFile + ".";
         return "wallet encryption failed; Pirate server stopping, restart to restore unencrypted wallet.";
-    } else {
-        // remove unneeded backup
-        boost::filesystem::remove(pathBackup);
+    }
+
+    const std::string strKept = pwalletMain->GetKeptEncryptionBackup();
+    if (!strKept.empty()) {
+        StartShutdown();
+        return "wallet encrypted, but the encrypted wallet file could not be saved safely; Pirate server stopping. "
+               "Before restarting, move " + strKept + " to replace " + pwalletMain->strWalletFile + ", then encrypt it again.";
+    }
+    if (pwalletMain->IsWalletFileDetached()) {
+        // The encrypted file is complete, but nothing more is saved to it
+        // until a restart.
+        StartShutdown();
+        return "wallet encrypted; Pirate server stopping, restart to keep using the wallet. "
+               "The keypool has been flushed, you need to make a new backup.";
     }
 
     return "wallet encrypted; The keypool has been flushed, you need to make a new backup.";
