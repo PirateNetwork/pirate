@@ -150,6 +150,9 @@ std::unique_ptr<i2p::sam::Session> m_i2p_sam_session;
 std::vector<I2PPoolIdentitySlot> g_i2p_relay_pool;
 CCriticalSection cs_i2p_relay_pool;
 
+//! Logs when every privacy peer is lost or regained; StartNode() schedules it.
+static void LogPrivacyRelayPeerChanges();
+
 vector<CNode*> vNodes;
 CCriticalSection cs_vNodes;
 map<CInv, CDataStream> mapRelay;
@@ -3008,8 +3011,8 @@ static void ActivateI2PPoolSlot(size_t idx, int64_t nNow)
     }
     slot.nHardExpiryTime = ComputeI2PPoolStaggeredExpiry(nNow, vOtherExpiries, GetRand(std::numeric_limits<int64_t>::max()));
 
-    LogPrint("net", "I2P pool: slot %d activated (WARMING), warmup deadline in %ds, hard expiry in %ds\n",
-             (int)idx, (int)(slot.nWarmupDeadline - nNow), (int)(slot.nHardExpiryTime - nNow));
+    LogPrintPrivate("net", "I2P pool: slot %d activated (WARMING), warmup deadline in %ds, hard expiry in %ds\n",
+                    (int)idx, (int)(slot.nWarmupDeadline - nNow), (int)(slot.nHardExpiryTime - nNow));
 }
 
 //! Periodic maintenance for the I2P relay pool (retirement, warmup
@@ -3020,6 +3023,10 @@ static void ActivateI2PPoolSlot(size_t idx, int64_t nNow)
 //! design for the full rationale.
 void TickI2PRelayPool()
 {
+    // A local send takes a slot; the pool then replaces it, and the lines for
+    // that (activation, warm-up, promotion, top-up, retirement) follow from
+    // the node's own transactions alone, so they need sensitive as well as
+    // net.
     if (!fI2PIdentityRotation)
         return;
 
@@ -3058,8 +3065,8 @@ void TickI2PRelayPool()
         boost::system::error_code ec;
         boost::filesystem::remove(GetDataDir() / strprintf("i2p_relay_pool_key_%d", idx), ec);
 
-        LogPrint("net", "I2P pool: retiring slot %d (generation %u -> %u), disconnected %d peer(s), %u local relay(s) served\n",
-                 (int)idx, nRetiringGeneration, nRetiringGeneration + 1, nDisconnected, slot.nLocalRelayCount);
+        LogPrintPrivate("net", "I2P pool: retiring slot %d (generation %u -> %u), disconnected %d peer(s), %u local relay(s) served\n",
+                        (int)idx, nRetiringGeneration, nRetiringGeneration + 1, nDisconnected, slot.nLocalRelayCount);
 
         slot.nGeneration = nRetiringGeneration + 1;
         ActivateI2PPoolSlot(idx, nNow);
@@ -3072,7 +3079,7 @@ void TickI2PRelayPool()
             continue;
         if (ShouldPromoteI2PPoolIdentityToReady(slot.nWarmupDeadline, slot.nPeerCount, nNow, I2P_POOL_MIN_PEERS_FOR_READY)) {
             slot.state = I2PPoolIdentityState::READY;
-            LogPrint("net", "I2P pool: slot %d promoted WARMING -> READY (%d peers)\n", (int)idx, slot.nPeerCount);
+            LogPrintPrivate("net", "I2P pool: slot %d promoted WARMING -> READY (%d peers)\n", (int)idx, slot.nPeerCount);
         }
     }
 
@@ -3090,7 +3097,7 @@ void TickI2PRelayPool()
         ActivateI2PPoolSlot(idx, nNow);
         if (g_i2p_relay_pool[idx].session != nullptr) {
             nReserve++;
-            LogPrint("net", "I2P pool: activated slot %d to replenish reserve (now %d/%d)\n", (int)idx, nReserve, nI2PPoolMinReserve);
+            LogPrintPrivate("net", "I2P pool: activated slot %d to replenish reserve (now %d/%d)\n", (int)idx, nReserve, nI2PPoolMinReserve);
         }
     }
 }
@@ -3315,7 +3322,7 @@ void ThreadI2PPoolTopUp()
                 break;
             }
             if (!fFound) {
-                LogPrint("net", "I2P pool: top-up for slot %d found no usable candidate this tick (%d candidates)\n", (int)idx, (int)vCandidates.size());
+                LogPrintPrivate("net", "I2P pool: top-up for slot %d found no usable candidate this tick (%d candidates)\n", (int)idx, (int)vCandidates.size());
                 continue;
             }
 
@@ -3327,11 +3334,11 @@ void ThreadI2PPoolTopUp()
 
             CSemaphoreGrant grant(*semI2PPoolOutbound, /* fTry */ true);
             if (!grant) {
-                LogPrint("net", "I2P pool: top-up for slot %d found %s but no free I2P pool outbound slot\n", (int)idx, addrConnect.ToString());
+                LogPrintPrivate("net", "I2P pool: top-up for slot %d found %s but no free I2P pool outbound slot\n", (int)idx, addrConnect.ToString());
                 continue;
             }
 
-            LogPrint("net", "I2P pool: top-up dialing %s for slot %d\n", addrConnect.ToString(), (int)idx);
+            LogPrintPrivate("net", "I2P pool: top-up dialing %s for slot %d\n", addrConnect.ToString(), (int)idx);
             OpenNetworkConnection(addrConnect, &grant, nullptr, /* fOneShot */ false, /* fAddNode */ false, (int)idx);
         }
     }
@@ -3811,6 +3818,9 @@ bool StartNode(boost::thread_group& threadGroup, CScheduler& scheduler)
     // Purge terrible addresses from addrman
     scheduler.scheduleEvery(&SweepTerribleAddresses, SWEEP_TERRIBLE_ADDRESSES_INTERVAL);
 
+    // Say when every privacy peer is lost or regained
+    scheduler.scheduleEvery(&LogPrivacyRelayPeerChanges, 60);
+
     return true;
 }
 
@@ -3894,6 +3904,58 @@ public:
 }
 instance_of_cnetcleanup;
 
+//! How many privacy peers a locally-originated transaction could be relayed
+//! through now: outbound Tor peers, plus one if an I2P relay-pool identity has
+//! a usable peer. Selects and activates nothing.
+static int CountPrivacyRelayPeers()
+{
+    int nPrivacyPeers = 0;
+    {
+        LOCK(cs_i2p_relay_pool);
+        std::vector<I2PPoolSlotSelectionInfo> vSlots;
+        vSlots.reserve(g_i2p_relay_pool.size());
+        for (const auto& slot : g_i2p_relay_pool) {
+            if (slot.session == nullptr) {
+                vSlots.push_back({I2PPoolIdentityState::WARMING, 0, 0});
+            } else {
+                vSlots.push_back({slot.state, slot.nPeerCount, slot.nDrainDeadline});
+            }
+        }
+        if (SelectI2PPoolIdentityForRelay(vSlots, 0) >= 0) {
+            nPrivacyPeers++;
+        }
+    }
+    LOCK(cs_vNodes);
+    for (CNode* pnode : vNodes) {
+        if (!pnode->fInbound && ((CNetAddr)pnode->addr).IsTor()) {
+            nPrivacyPeers++;
+        }
+    }
+    return nPrivacyPeers;
+}
+
+//! Says when the node loses or regains every privacy peer. It runs on a timer
+//! rather than when a transaction is relayed, so the time of the line doesn't
+//! time one of the node's own sends.
+static void LogPrivacyRelayPeerChanges()
+{
+    if (!fPrivateTxRelay) {
+        return;
+    }
+    static std::atomic<bool> fHadPrivacyPeers(true);
+    const bool fHavePrivacyPeers = CountPrivacyRelayPeers() > 0;
+    if (fHadPrivacyPeers.exchange(fHavePrivacyPeers) == fHavePrivacyPeers) {
+        return;
+    }
+    if (fHavePrivacyPeers) {
+        LogPrintf("Privacy peers connected; locally-originated transactions are relayed through them\n");
+    } else if (fPrivateTxRelayFallback) {
+        LogPrintf("No privacy peers connected; locally-originated transactions are relayed via all peers (privacy degraded)\n");
+    } else {
+        LogPrintf("No privacy peers connected; locally-originated transactions are held until one connects (see -privatetxrelayfallback)\n");
+    }
+}
+
 //! Select an I2P relay-pool identity to relay a locally-originated
 //! transaction through (burn-after-use - see the "Rotating burn-after-use
 //! I2P identities for transaction relay" design), and mark it ACTIVE with
@@ -3920,9 +3982,12 @@ static int SelectAndActivateI2PPoolIdentityForRelay()
         vSlots.push_back({slot.state, slot.nPeerCount, slot.nDrainDeadline});
     }
 
+    // Only the node's own transactions come through here, so these lines would
+    // mark each local send in a log that shows nothing for a relayed peer
+    // transaction. They need sensitive as well as net.
     int idx = SelectI2PPoolIdentityForRelay(vSlots, s_nI2PPoolRoundRobin.fetch_add(1));
     if (idx < 0) {
-        LogPrint("net", "I2P pool: no usable identity for locally-originated relay (no READY or ACTIVE slot with peers)\n");
+        LogPrintPrivate("net", "I2P pool: no usable identity for locally-originated relay (no READY or ACTIVE slot with peers)\n");
         return -1;
     }
 
@@ -3930,9 +3995,9 @@ static int SelectAndActivateI2PPoolIdentityForRelay()
     if (slot.state == I2PPoolIdentityState::READY) {
         slot.state = I2PPoolIdentityState::ACTIVE;
         slot.nDrainDeadline = GetTime() + I2P_POOL_DRAIN_PERIOD;
-        LogPrint("net", "I2P pool: slot %d selected for local relay, READY -> ACTIVE, draining in %ds\n", idx, (int)I2P_POOL_DRAIN_PERIOD);
+        LogPrintPrivate("net", "I2P pool: slot %d selected for local relay, READY -> ACTIVE, draining in %ds\n", idx, (int)I2P_POOL_DRAIN_PERIOD);
     } else {
-        LogPrint("net", "I2P pool: slot %d reused for local relay (already ACTIVE, %u prior local relay(s))\n", idx, slot.nLocalRelayCount);
+        LogPrintPrivate("net", "I2P pool: slot %d reused for local relay (already ACTIVE, %u prior local relay(s))\n", idx, slot.nLocalRelayCount);
     }
     slot.nLocalRelayCount++;
     return idx;
@@ -3993,12 +4058,12 @@ void RelayTransaction(const CTransaction& tx, const CDataStream& ss, bool fLocal
 
     int nPrivacyPeers = nOutboundTorPeers + (nSelectedI2PPoolIdx >= 0 ? 1 : 0);
     bool fRestrictToPrivacyPeers = ShouldRestrictRelayToPrivacyPeers(fLocalOrigin, fPrivateTxRelay, nPrivacyPeers, fPrivateTxRelayFallback);
+    // A line per transaction would time each of the node's own sends and count
+    // its unconfirmed ones; LogPrivacyRelayPeerChanges() says when privacy
+    // peers are lost or regained instead.
     if (fLocalOrigin && fPrivateTxRelay && nPrivacyPeers == 0) {
-        if (fRestrictToPrivacyPeers) {
-            LogPrintf("RelayTransaction: no privacy peers connected; not relaying locally-originated transaction %s this round (will retry once a privacy peer connects; see -privatetxrelayfallback)\n", tx.GetHash().ToString());
-        } else {
-            LogPrintf("RelayTransaction: no privacy peers connected; relaying locally-originated transaction %s via all peers (privacy degraded)\n", tx.GetHash().ToString());
-        }
+        LogPrint("sensitive", "RelayTransaction: no privacy peers connected; %s locally-originated transaction %s\n",
+                 fRestrictToPrivacyPeers ? "holding" : "relaying via all peers", tx.GetHash().ToString());
     }
 
     LOCK(cs_vNodes);
@@ -4241,6 +4306,7 @@ CNode::CNode(SOCKET hSocketIn, const CAddress& addrIn, const std::string& addrNa
     fSuccessfullyConnected = false;
     fDisconnect = false;
     nRefCount = 0;
+    fSendTraceSensitive = false;
     nSendSize = 0;
     nSendOffset = 0;
     hashContinue = uint256();
@@ -4340,7 +4406,13 @@ void CNode::AskFor(const CInv& inv)
         nRequestTime = it->second;
     else
         nRequestTime = 0;
-    LogPrint("net", "askfor %s  %d (%s) peer=%d\n", inv.ToString(), nRequestTime, DateTimeStrFormat("%H:%M:%S", nRequestTime/1000000), id);
+    // Only other nodes' transactions are asked for, so a transaction's line
+    // needs sensitive as well as net.
+    if (inv.type == MSG_TX) {
+        LogPrintPrivate("net", "askfor %s  %d (%s) peer=%d\n", inv.ToString(), nRequestTime, DateTimeStrFormat("%H:%M:%S", nRequestTime/1000000), id);
+    } else {
+        LogPrint("net", "askfor %s  %d (%s) peer=%d\n", inv.ToString(), nRequestTime, DateTimeStrFormat("%H:%M:%S", nRequestTime/1000000), id);
+    }
 
     // Make sure not to reuse time indexes to keep things in the same order
     int64_t nNow = GetTimeMicros() - 1000000;
@@ -4358,21 +4430,38 @@ void CNode::AskFor(const CInv& inv)
     mapAskFor.insert(std::make_pair(nRequestTime, inv));
 }
 
+bool IsTransactionRelayMessage(const std::string& strCommand)
+{
+    return strCommand == NetMsgType::TX || strCommand == NetMsgType::INV ||
+           strCommand == NetMsgType::GETDATA || strCommand == NetMsgType::NOTFOUND ||
+           strCommand == NetMsgType::MEMPOOL || strCommand == NetMsgType::REJECT;
+}
+
 void CNode::BeginMessage(const char* pszCommand) ACQUIRE(cs_vSend)
 {
     ENTER_CRITICAL_SECTION(cs_vSend);
     assert(ssSend.size() == 0);
     ssSend << CMessageHeader(Params().MessageStart(), pszCommand, 0);
-    LogPrint("net", "sending: %s ", SanitizeString(pszCommand));
+    fSendTraceSensitive = IsTransactionRelayMessage(pszCommand);
+    if (fSendTraceSensitive) {
+        LogPrintPrivate("net", "sending: %s ", SanitizeString(pszCommand));
+    } else {
+        LogPrint("net", "sending: %s ", SanitizeString(pszCommand));
+    }
 }
 
 void CNode::AbortMessage() RELEASE(cs_vSend)
 {
     ssSend.clear();
+    const bool fTraceSensitive = fSendTraceSensitive;
 
     LEAVE_CRITICAL_SECTION(cs_vSend);
 
-    LogPrint("net", "(aborted)\n");
+    if (fTraceSensitive) {
+        LogPrintPrivate("net", "(aborted)\n");
+    } else {
+        LogPrint("net", "(aborted)\n");
+    }
 }
 
 void CNode::EndMessage() RELEASE(cs_vSend)
@@ -4405,7 +4494,11 @@ void CNode::EndMessage() RELEASE(cs_vSend)
     assert(ssSend.size () >= CMessageHeader::CHECKSUM_OFFSET + sizeof(nChecksum));
     memcpy((char*)&ssSend[CMessageHeader::CHECKSUM_OFFSET], &nChecksum, sizeof(nChecksum));
 
-    LogPrint("net", "(%d bytes) peer=%d\n", nSize, id);
+    if (fSendTraceSensitive) {
+        LogPrintPrivate("net", "(%d bytes) peer=%d\n", nSize, id);
+    } else {
+        LogPrint("net", "(%d bytes) peer=%d\n", nSize, id);
+    }
 
     std::deque<CSerializeData>::iterator it = vSendMsg.insert(vSendMsg.end(), CSerializeData());
     ssSend.GetAndClear(*it);

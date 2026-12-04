@@ -24,6 +24,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <vector>
 
 // Covers CNetAddr serialization (legacy v1, v2/BIP155 addrv2 wire formats),
 // reachability tracking (IsReachable/SetReachable), and local-address
@@ -609,6 +610,65 @@ TEST_F(net_tests_bitcoin, LimitedAndReachable_CNetAddr)
     EXPECT_EQ(IsReachable(addr), false);
 
     SetReachable(NET_IPV4, true); // have to reset this, because this is stateful.
+}
+
+// The node sends its own transactions but never receives them, so a trace of
+// transaction relay would tell them from other nodes'. Those messages are
+// traced only under net together with sensitive; other messages as before.
+TEST_F(net_tests_bitcoin, TransactionRelayMessagesTracedOnlyWithSensitive)
+{
+    for (const char* pszCommand : {NetMsgType::TX, NetMsgType::INV, NetMsgType::GETDATA,
+                                   NetMsgType::NOTFOUND, NetMsgType::MEMPOOL, NetMsgType::REJECT}) {
+        EXPECT_TRUE(IsTransactionRelayMessage(pszCommand)) << pszCommand;
+    }
+    for (const char* pszCommand : {NetMsgType::PING, NetMsgType::BLOCK, NetMsgType::HEADERS,
+                                   NetMsgType::GETHEADERS, NetMsgType::ADDR, NetMsgType::VERSION}) {
+        EXPECT_FALSE(IsTransactionRelayMessage(pszCommand)) << pszCommand;
+    }
+
+    struct RestoreLogging {
+        bool fSavedDebug = fDebug;
+        bool fSavedConsole = fPrintToConsole;
+        std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+        ~RestoreLogging()
+        {
+            fDebug = fSavedDebug;
+            fPrintToConsole = fSavedConsole;
+            mapMultiArgs["-debug"] = vSavedDebug;
+        }
+    } restoreLogging;
+    fDebug = true;
+    fPrintToConsole = true;
+
+    CAddress addr(CService(UtilBuildAddress(0x004, 0x001, 0x001, 0x001), 1000), NODE_NETWORK);
+    CNode node(INVALID_SOCKET, addr, "", true);
+
+    // Starts and abandons a tx and a ping message on a fresh thread, since a
+    // thread reads -debug once, and returns the trace.
+    auto traceOnFreshThread = [&](const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() {
+            node.BeginMessage(NetMsgType::TX);
+            node.AbortMessage();
+            node.BeginMessage(NetMsgType::PING);
+            node.AbortMessage();
+        });
+        thread.join();
+        return testing::internal::GetCapturedStdout();
+    };
+
+    std::string strLogged = traceOnFreshThread({"1"});
+    EXPECT_EQ(std::string::npos, strLogged.find("sending: tx")) << strLogged;
+    EXPECT_NE(std::string::npos, strLogged.find("sending: ping (aborted)\n")) << strLogged;
+
+    // sensitive adds to net's trace, never traces on its own.
+    strLogged = traceOnFreshThread({"sensitive"});
+    EXPECT_EQ(std::string::npos, strLogged.find("sending: ")) << strLogged;
+
+    strLogged = traceOnFreshThread({"net", "sensitive"});
+    EXPECT_NE(std::string::npos, strLogged.find("sending: tx (aborted)\n")) << strLogged;
+    EXPECT_NE(std::string::npos, strLogged.find("sending: ping (aborted)\n")) << strLogged;
 }
 
 TEST_F(net_tests_bitcoin, LocalAddress_BasicLifecycle)

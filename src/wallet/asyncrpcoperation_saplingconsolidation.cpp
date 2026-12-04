@@ -103,17 +103,20 @@ void AsyncRPCOperation_saplingconsolidation::main()
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
 
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 }
 
 bool AsyncRPCOperation_saplingconsolidation::main_impl() {
-    LogPrint("zrpcunsafe", "%s: Beginning AsyncRPCOperation_saplingconsolidation.\n", getId());
+    LogPrintPrivate("zrpcunsafe", "%s: Beginning AsyncRPCOperation_saplingconsolidation.\n", getId());
     
     // Get consensus parameters and check for network upgrade compatibility
     auto consensusParams = Params().GetConsensus();
     auto nextActivationHeight = NextActivationHeight(targetHeight_, consensusParams);
     if (nextActivationHeight && targetHeight_ + SAPLING_CONSOLIDATION_EXPIRY_DELTA >= nextActivationHeight.value()) {
-        LogPrint("zrpcunsafe", "%s: Consolidation txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
+        LogPrintPrivate("zrpcunsafe", "%s: Consolidation txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
         {
             LOCK2(cs_main, pwalletMain->cs_wallet);
             pwalletMain->nextSaplingConsolidation = pwalletMain->saplingConsolidationInterval + chainActive.Tip()->nHeight;
@@ -202,7 +205,7 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
         // unspent notes remain or they cannot cover the fee.
         while (true) {
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Stopping consolidation inner loop (cancelled or shutdown).", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Stopping consolidation inner loop (cancelled or shutdown).", getId());
                 break;
             }
             CNoteLockGuard noteLocks(pwalletMain);
@@ -246,7 +249,7 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->GetSaplingNoteMerklePaths(ops, saplingMerklePaths, anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Merkle Path not found for Sapling note. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Merkle Path not found for Sapling note. Stopping.\n", getId());
                     break;
                 }
             }
@@ -256,12 +259,12 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 builder.SetExpiryHeight(chainActive.Tip()->nHeight + SAPLING_CONSOLIDATION_EXPIRY_DELTA);
             }
-            LogPrint("zrpcunsafe", "%s: Beginning creating transaction with Sapling output amount=%s\n", getId(), FormatMoney(outputAmount));
+            LogPrintPrivate("zrpcunsafe", "%s: Beginning creating transaction with Sapling output amount=%s\n", getId(), FormatMoney(outputAmount));
 
             bool buildFailed = false;
             for (size_t i = 0; i < notes.size(); i++) {
                 if (!builder.AddSaplingSpendRaw(ops[i], addr, notes[i].value(), notes[i].rcm(), saplingMerklePaths[i], anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to add Sapling spend. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to add Sapling spend. Stopping.\n", getId());
                     buildFailed = true;
                     break;
                 }
@@ -272,14 +275,14 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
 
             builder.InitializeSapling(anchor);
             if (!builder.ConvertRawSaplingSpend(extsk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to convert raw Sapling spends. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to convert raw Sapling spends. Stopping.\n", getId());
                 break;
             }
 
             builder.SetFee(fSaplingConsolidationTxFee);
 
             if (!builder.AddSaplingOutputRaw(addr, outputAmount)) {
-                LogPrint("zrpcunsafe", "%s: Failed to add Sapling output. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to add Sapling output. Stopping.\n", getId());
                 break;
             }
 
@@ -287,31 +290,31 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
                 libzcash::SaplingFullViewingKey fvk;
                 extsk.expsk.DeriveFVK(&fvk);
                 if (!builder.ConvertRawSaplingOutput(fvk.ovk)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to convert raw Sapling output. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to convert raw Sapling output. Stopping.\n", getId());
                     break;
                 }
             }
 
             auto buildResult = builder.Build();
             if (!buildResult.IsTx()) {
-                LogPrint("zrpcunsafe", "%s: Failed to build consolidation transaction. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to build consolidation transaction. Stopping.\n", getId());
                 break;
             }
             auto tx = buildResult.GetTxOrThrow();
 
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Canceled. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Canceled. Stopping.\n", getId());
                 break;
             }
 
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->CommitAutomatedTx(tx)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to commit consolidation transaction, stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to commit consolidation transaction, stopping.\n", getId());
                     break;
                 }
             }
-            LogPrint("zrpcunsafe", "%s: Committed consolidation transaction with txid=%s\n", getId(), tx.GetHash().ToString());
+            LogPrintPrivate("zrpcunsafe", "%s: Committed consolidation transaction with txid=%s\n", getId(), tx.GetHash().ToString());
             amountConsolidated += outputAmount;
             numTxCreated++;
             consolidationTxIds.push_back(tx.GetHash().ToString());
@@ -324,7 +327,7 @@ bool AsyncRPCOperation_saplingconsolidation::main_impl() {
         pwalletMain->fSaplingConsolidationRunning = false;
     }
 
-    LogPrint("zrpcunsafe", "%s: Created %d transactions with total Sapling output amount=%s\n", getId(), numTxCreated, FormatMoney(amountConsolidated));
+    LogPrintPrivate("zrpcunsafe", "%s: Created %d transactions with total Sapling output amount=%s\n", getId(), numTxCreated, FormatMoney(amountConsolidated));
     setConsolidationResult(numTxCreated, amountConsolidated, consolidationTxIds);
     return true;
 }

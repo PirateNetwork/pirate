@@ -13,7 +13,10 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 enum class WalletSpendPool { Transparent, Sprout, Sapling, Ironwood };
 
@@ -355,4 +358,70 @@ TEST_F(WalletSpendMetadataTest, NewCompetingSpendKeepsOlderMetadata)
     EXPECT_TRUE(pwalletMain->IsSpent(input.hash, input.n));
     EXPECT_EQ((std::set<uint256>{older.GetHash(), newer.GetHash()}),
               pwalletMain->GetConflicts(older.GetHash()));
+}
+
+// Adding a transaction to the wallet names it in the log only under the
+// sensitive category, which debug=1 doesn't turn on.
+TEST_F(WalletSpendMetadataTest, AddingATransactionNamesItOnlyUnderSensitive)
+{
+    struct RestoreLogging {
+        bool fSavedDebug = fDebug;
+        bool fSavedConsole = fPrintToConsole;
+        std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+        bool fHadWalletNotify = mapArgs.count("-walletnotify") > 0;
+        std::string strSavedWalletNotify = GetArg("-walletnotify", "");
+        ~RestoreLogging()
+        {
+            fDebug = fSavedDebug;
+            fPrintToConsole = fSavedConsole;
+            mapMultiArgs["-debug"] = vSavedDebug;
+            if (fHadWalletNotify) {
+                mapArgs["-walletnotify"] = strSavedWalletNotify;
+            } else {
+                mapArgs.erase("-walletnotify");
+            }
+        }
+    } restoreLogging;
+
+#ifndef ENABLE_SYSTEM_COMMAND
+    // Without system commands, -walletnotify logs that it skipped the command
+    // only under sensitive: the line marks a wallet transaction, and the
+    // command line carries the txid.
+    mapArgs["-walletnotify"] = "notify %s";
+#endif
+
+    // Each add runs on a fresh thread, since a thread reads -debug once.
+    auto addAndCapture = [&](uint32_t nLockTime) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        tx.vout.emplace_back(1, CScript());
+        tx.nLockTime = nLockTime;
+        CWalletTx wtx(pwalletMain, CTransaction(tx));
+        bool fAdded = false;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            fAdded = pwalletMain->AddToWallet(wtx, false, nullptr, 0, true);
+        });
+        thread.join();
+        const std::string strOutput = testing::internal::GetCapturedStdout();
+        EXPECT_TRUE(fAdded);
+        return std::make_pair(wtx.GetHash().ToString(), strOutput);
+    };
+
+    fPrintToConsole = true;
+    fDebug = true;
+    mapMultiArgs["-debug"] = {"1"};
+    auto blanket = addAndCapture(1);
+    EXPECT_EQ(std::string::npos, blanket.second.find(blanket.first)) << blanket.second;
+#ifndef ENABLE_SYSTEM_COMMAND
+    EXPECT_EQ(std::string::npos, blanket.second.find("Wallet notification skipped")) << blanket.second;
+#endif
+
+    mapMultiArgs["-debug"] = {"sensitive"};
+    auto named = addAndCapture(2);
+    EXPECT_NE(std::string::npos, named.second.find("AddToWallet " + named.first)) << named.second;
+#ifndef ENABLE_SYSTEM_COMMAND
+    EXPECT_NE(std::string::npos, named.second.find("Wallet notification skipped: notify " + named.first)) << named.second;
+#endif
 }

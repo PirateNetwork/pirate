@@ -106,18 +106,21 @@ void AsyncRPCOperation_saplingconsolidation_address::main()
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
 
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 }
 
 bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
-    LogPrint("zrpcunsafe", "%s: Beginning AsyncRPCOperation_saplingconsolidation_address for address %s.\n",
-             getId(), EncodePaymentAddress(address_));
+    LogPrintPrivate("zrpcunsafe", "%s: Beginning AsyncRPCOperation_saplingconsolidation_address for address %s.\n",
+                    getId(), EncodePaymentAddress(address_));
     
     // Get consensus parameters and check for network upgrade compatibility
     auto consensusParams = Params().GetConsensus();
     auto nextActivationHeight = NextActivationHeight(targetHeight_, consensusParams);
     if (nextActivationHeight && targetHeight_ + CONSOLIDATION_EXPIRY_DELTA >= nextActivationHeight.value()) {
-        LogPrint("zrpcunsafe", "%s: Consolidation txs would be created before a NU activation but may expire after. Skipping.\n", getId());
+        LogPrintPrivate("zrpcunsafe", "%s: Consolidation txs would be created before a NU activation but may expire after. Skipping.\n", getId());
         setConsolidationResult(0, 0, std::vector<std::string>(), 0, 0);
         return true;
     }
@@ -139,7 +142,7 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
     // index tracking.
     while (numTxCreated < maxTransactions_) {
         if (isCancelled() || ShutdownRequested()) {
-            LogPrint("zrpcunsafe", "%s: Stopping consolidation loop (cancelled or shutdown).\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: Stopping consolidation loop (cancelled or shutdown).\n", getId());
             break;
         }
         // === STEP 1: Note Discovery ===
@@ -164,28 +167,28 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
         for (const auto& e : saplingEntries)
             amountToSend += CAmount(e.note.value());
 
-        LogPrint("zrpcunsafe", "%s: Working set: %d notes, aggregate=%s for address %s\n",
-                 getId(), (int)saplingEntries.size(), FormatMoney(amountToSend), EncodePaymentAddress(address_));
+        LogPrintPrivate("zrpcunsafe", "%s: Working set: %d notes, aggregate=%s for address %s\n",
+                        getId(), (int)saplingEntries.size(), FormatMoney(amountToSend), EncodePaymentAddress(address_));
 
         // === STEP 2: Feasibility Check ===
         // Require at least 2 notes AND total value > fee to form a valid transaction.
         if (saplingEntries.size() < 2) {
-            LogPrint("zrpcunsafe", "%s: Not enough notes to consolidate (need at least 2, found %d)\n",
-                     getId(), (int)saplingEntries.size());
+            LogPrintPrivate("zrpcunsafe", "%s: Not enough notes to consolidate (need at least 2, found %d)\n",
+                            getId(), (int)saplingEntries.size());
             break;
         }
         if (amountToSend <= fee_) {
-            LogPrint("zrpcunsafe", "%s: Working set aggregate value %s does not exceed fee %s — "
-                     "all selected notes are dust relative to fee, nothing to consolidate\n",
-                     getId(), FormatMoney(amountToSend), FormatMoney(fee_));
+            LogPrintPrivate("zrpcunsafe", "%s: Working set aggregate value %s does not exceed fee %s — "
+                            "all selected notes are dust relative to fee, nothing to consolidate\n",
+                            getId(), FormatMoney(amountToSend), FormatMoney(fee_));
             break;
         }
 
         const CAmount outputAmount = amountToSend - fee_;
 
-        LogPrint("zrpcunsafe", "%s: Selected %d notes for batch (total amount=%s, fee=%s, net=%s)\n",
-                 getId(), (int)saplingEntries.size(), FormatMoney(amountToSend),
-                 FormatMoney(fee_), FormatMoney(outputAmount));
+        LogPrintPrivate("zrpcunsafe", "%s: Selected %d notes for batch (total amount=%s, fee=%s, net=%s)\n",
+                        getId(), (int)saplingEntries.size(), FormatMoney(amountToSend),
+                        FormatMoney(fee_), FormatMoney(outputAmount));
 
         txAttempted++;
 
@@ -204,7 +207,7 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
         {
             LOCK2(cs_main, pwalletMain->cs_wallet);
             if (!pwalletMain->GetSaplingNoteMerklePaths(ops, saplingMerklePaths, anchor)) {
-                LogPrint("zrpcunsafe", "%s: Merkle Path not found for Sapling notes. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Merkle Path not found for Sapling notes. Stopping.\n", getId());
                 break;
             }
         }
@@ -216,15 +219,15 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
             builder.SetExpiryHeight(chainActive.Tip()->nHeight + CONSOLIDATION_EXPIRY_DELTA);
         }
 
-        LogPrint("zrpcunsafe", "%s: Creating consolidation transaction with input amount=%s, fee=%s, output amount=%s\n",
-                 getId(), FormatMoney(amountToSend), FormatMoney(fee_), FormatMoney(outputAmount));
+        LogPrintPrivate("zrpcunsafe", "%s: Creating consolidation transaction with input amount=%s, fee=%s, output amount=%s\n",
+                        getId(), FormatMoney(amountToSend), FormatMoney(fee_), FormatMoney(outputAmount));
 
         // Add Sapling spends (inputs) using two-step process
         // Step 1: Add raw spends with note data and merkle paths
         bool buildFailed = false;
         for (size_t i = 0; i < notes.size(); i++) {
             if (!builder.AddSaplingSpendRaw(ops[i], address_, notes[i].value(), notes[i].rcm(), saplingMerklePaths[i], anchor)) {
-                LogPrint("zrpcunsafe", "%s: Adding Raw Sapling Spend failed. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Sapling Spend failed. Stopping.\n", getId());
                 buildFailed = true;
                 break;
             }
@@ -236,7 +239,7 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
         // Step 2: Convert raw spends using spending key
         builder.InitializeSapling(anchor);
         if (!builder.ConvertRawSaplingSpend(spendingKey_)) {
-            LogPrint("zrpcunsafe", "%s: Converting Raw Sapling Spends failed. Stopping.\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Sapling Spends failed. Stopping.\n", getId());
             break;
         }
 
@@ -245,28 +248,28 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
 
         // Add consolidated output using raw method then convert
         if (!builder.AddSaplingOutputRaw(address_, outputAmount)) {
-            LogPrint("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
             break;
         }
 
         libzcash::SaplingFullViewingKey fvk;
         spendingKey_.expsk.DeriveFVK(&fvk);
         if (!builder.ConvertRawSaplingOutput(fvk.ovk)) {
-            LogPrint("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
             break;
         }
 
         // === STEP 5: Commit ===
         auto buildResult = builder.Build();
         if (!buildResult.IsTx()) {
-            LogPrint("zrpcunsafe", "%s: Failed to build consolidation transaction: %s. Stopping.\n", getId(), buildResult.GetError());
+            LogPrintPrivate("zrpcunsafe", "%s: Failed to build consolidation transaction: %s. Stopping.\n", getId(), buildResult.GetError());
             break;
         }
         auto tx = buildResult.GetTxOrThrow();
 
         // Check for cancellation before committing
         if (isCancelled() || ShutdownRequested()) {
-            LogPrint("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
             break;
         }
 
@@ -274,21 +277,21 @@ bool AsyncRPCOperation_saplingconsolidation_address::main_impl() {
         {
             LOCK2(cs_main, pwalletMain->cs_wallet);
             if (!pwalletMain->CommitAutomatedTx(tx)) {
-                LogPrint("zrpcunsafe", "%s: Failed to commit consolidation transaction, stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to commit consolidation transaction, stopping.\n", getId());
                 break;
             }
         }
 
-        LogPrint("zrpcunsafe", "%s: Committed consolidation transaction with txid=%s\n",
-                 getId(), tx.GetHash().ToString());
+        LogPrintPrivate("zrpcunsafe", "%s: Committed consolidation transaction with txid=%s\n",
+                        getId(), tx.GetHash().ToString());
         amountConsolidated += outputAmount;
         numTxCreated++;
         processedNotes += (int)saplingEntries.size();
         consolidationTxIds.push_back(tx.GetHash().ToString());
     }
 
-    LogPrint("zrpcunsafe", "%s: Created %d transactions with total output amount=%s\n", 
-             getId(), numTxCreated, FormatMoney(amountConsolidated));
+    LogPrintPrivate("zrpcunsafe", "%s: Created %d transactions with total output amount=%s\n", 
+                    getId(), numTxCreated, FormatMoney(amountConsolidated));
 
     // Count remaining unspent notes for this address after consolidation.
     // Use filterAddresses (already scoped to address_) to avoid a full-wallet scan.

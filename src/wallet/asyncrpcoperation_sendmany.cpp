@@ -170,10 +170,10 @@ AsyncRPCOperation_sendmany::AsyncRPCOperation_sendmany(
     }
 
     // Log operation initialization with appropriate detail level
-    if (LogAcceptCategory("zrpcunsafe")) {
-        LogPrint("zrpcunsafe", "%s: z_sendmany initialized (params=%s)\n", getId(), contextInfo.write());
+    if (LogAcceptCategory("zrpcunsafe") && LogAcceptCategory("sensitive")) {
+        LogPrintPrivate("zrpcunsafe", "%s: z_sendmany initialized (params=%s)\n", getId(), contextInfo.write());
     } else {
-        LogPrint("zrpc", "%s: z_sendmany initialized\n", getId());
+        LogPrintPrivate("zrpc", "%s: z_sendmany initialized\n", getId());
     }
 }
 
@@ -241,7 +241,10 @@ void AsyncRPCOperation_sendmany::main()
     } else {
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 }
 
 /**
@@ -317,15 +320,15 @@ bool AsyncRPCOperation_sendmany::main_impl()
     }
 
     // Log transaction composition for debugging purposes
-    LogPrint("zrpcunsafe", "%s: spending %s to send %s with fee %s\n",
-             getId(), FormatMoney(totalTargetAmount), FormatMoney(totalSendAmount), FormatMoney(minersFee));
-    LogPrint("zrpcunsafe", "%s: shielded input: %s sapling + %s ironwood = %s total (to choose from)\n",
-             getId(), FormatMoney(totalSaplingInputs), FormatMoney(totalIronwoodInputs),
-             FormatMoney(totalSaplingInputs + totalIronwoodInputs));
-    LogPrint("zrpcunsafe", "%s: shielded output: %s sapling + %s ironwood = %s total\n",
-             getId(), FormatMoney(totalSaplingOutputs), FormatMoney(totalIronwoodOutputs),
-             FormatMoney(totalSaplingOutputs + totalIronwoodOutputs));
-    LogPrint("zrpc", "%s: fee: %s\n", getId(), FormatMoney(minersFee));
+    LogPrintPrivate("zrpcunsafe", "%s: spending %s to send %s with fee %s\n",
+                    getId(), FormatMoney(totalTargetAmount), FormatMoney(totalSendAmount), FormatMoney(minersFee));
+    LogPrintPrivate("zrpcunsafe", "%s: shielded input: %s sapling + %s ironwood = %s total (to choose from)\n",
+                    getId(), FormatMoney(totalSaplingInputs), FormatMoney(totalIronwoodInputs),
+                    FormatMoney(totalSaplingInputs + totalIronwoodInputs));
+    LogPrintPrivate("zrpcunsafe", "%s: shielded output: %s sapling + %s ironwood = %s total\n",
+                    getId(), FormatMoney(totalSaplingOutputs), FormatMoney(totalIronwoodOutputs),
+                    FormatMoney(totalSaplingOutputs + totalIronwoodOutputs));
+    LogPrintPrivate("zrpc", "%s: fee: %s\n", getId(), FormatMoney(minersFee));
 
     builder_.SetFee(minersFee);
 
@@ -686,13 +689,13 @@ bool AsyncRPCOperation_sendmany::find_unspent_notes()
     // Process Sapling note entries
     saplingInputs_.reserve(saplingNoteEntries.size());
     for (const auto& entry : saplingNoteEntries) {
-        if (LogAcceptCategory("zrpcunsafe")) {
-            LogPrint("zrpcunsafe", "%s: found unspent Sapling note (txid=%s, output=%d, amount=%s, memo=%s)\n",
-                     getId(),
-                     entry.op.hash.ToString().substr(0, 10),
-                     entry.op.n,
-                     FormatMoney(entry.note.value()),
-                     HexStr(entry.memo).substr(0, 10));
+        if (LogAcceptCategory("zrpcunsafe") && LogAcceptCategory("sensitive")) {
+            LogPrintPrivate("zrpcunsafe", "%s: found unspent Sapling note (txid=%s, output=%d, amount=%s, memo=%s)\n",
+                            getId(),
+                            entry.op.hash.ToString().substr(0, 10),
+                            entry.op.n,
+                            FormatMoney(entry.note.value()),
+                            HexStr(entry.memo).substr(0, 10));
         }
         saplingInputs_.push_back(entry);
     }
@@ -700,13 +703,13 @@ bool AsyncRPCOperation_sendmany::find_unspent_notes()
     // Process Ironwood note entries
     ironwoodInputs_.reserve(ironwoodNoteEntries.size());
     for (const auto& entry : ironwoodNoteEntries) {
-        if (LogAcceptCategory("zrpcunsafe")) {
-            LogPrint("zrpcunsafe", "%s: found unspent Ironwood note (txid=%s, output=%d, amount=%s, memo=%s)\n",
-                     getId(),
-                     entry.op.hash.ToString().substr(0, 10),
-                     entry.op.n,
-                     FormatMoney(entry.note.value()),
-                     HexStr(entry.memo).substr(0, 10));
+        if (LogAcceptCategory("zrpcunsafe") && LogAcceptCategory("sensitive")) {
+            LogPrintPrivate("zrpcunsafe", "%s: found unspent Ironwood note (txid=%s, output=%d, amount=%s, memo=%s)\n",
+                            getId(),
+                            entry.op.hash.ToString().substr(0, 10),
+                            entry.op.n,
+                            FormatMoney(entry.note.value()),
+                            HexStr(entry.memo).substr(0, 10));
         }
         ironwoodInputs_.push_back(entry);
     }

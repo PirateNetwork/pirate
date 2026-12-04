@@ -51,14 +51,14 @@ static list<uint256> deadTxns;
 
 bool CWalletDB::WriteName(const string& strAddress, const string& strName)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(make_pair(string("name"), strAddress), strName);
 }
 
 bool CWalletDB::WriteCryptedName(const string& strAddress, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(make_pair(string("cname"), chash), vchCryptedSecret)) {
         return false;
@@ -70,7 +70,7 @@ bool CWalletDB::WriteCryptedName(const string& strAddress, const uint256& chash,
 
 bool CWalletDB::EraseName(const string& strAddress)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     // This should only be used for sending addresses, never for receiving addresses,
     // receiving addresses must always have an address book entry if they're not change return.
     nWalletDBUpdated++;
@@ -79,7 +79,7 @@ bool CWalletDB::EraseName(const string& strAddress)
 
 bool CWalletDB::EraseCryptedName(const uint256& chash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     // This should only be used for sending addresses, never for receiving addresses,
     // receiving addresses must always have an address book entry if they're not change return.
     nWalletDBUpdated++;
@@ -88,14 +88,14 @@ bool CWalletDB::EraseCryptedName(const uint256& chash)
 
 bool CWalletDB::WritePurpose(const string& strAddress, const string& strPurpose)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(make_pair(string("purpose"), strAddress), strPurpose);
 }
 
 bool CWalletDB::WriteCryptedPurpose(const string& strAddress, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(make_pair(string("cpurpose"), chash), vchCryptedSecret)) {
         return false;
@@ -107,14 +107,14 @@ bool CWalletDB::WriteCryptedPurpose(const string& strAddress, const uint256& cha
 
 bool CWalletDB::ErasePurpose(const string& strPurpose)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(make_pair(string("purpose"), strPurpose));
 }
 
 bool CWalletDB::EraseCryptedPurpose(const uint256& chash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(make_pair(string("cpurpose"), chash));
 }
@@ -122,14 +122,14 @@ bool CWalletDB::EraseCryptedPurpose(const uint256& chash)
 //Begin Shielded Address book
 bool CWalletDB::WriteShieldedName(const string& strAddress, const string& strName)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(make_pair(string("zname"), strAddress), strName);
 }
 
 bool CWalletDB::WriteCryptedShieldedName(const string& strAddress, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(make_pair(string("czname"), chash), vchCryptedSecret)) {
         return false;
@@ -141,7 +141,7 @@ bool CWalletDB::WriteCryptedShieldedName(const string& strAddress, const uint256
 
 bool CWalletDB::EraseShieldedName(const string& strAddress)
 {
-    LogPrintf("Updating db %s\n", __func__);;
+    LogPrint("sensitive", "Updating db %s\n", __func__);;
     // This should only be used for sending addresses, never for receiving addresses,
     // receiving addresses must always have an address book entry if they're not change return.
     nWalletDBUpdated++;
@@ -150,7 +150,7 @@ bool CWalletDB::EraseShieldedName(const string& strAddress)
 
 bool CWalletDB::EraseCryptedShieldedName(const uint256& chash)
 {
-    LogPrintf("Updating db %s\n", __func__);;
+    LogPrint("sensitive", "Updating db %s\n", __func__);;
     // This should only be used for sending addresses, never for receiving addresses,
     // receiving addresses must always have an address book entry if they're not change return.
     nWalletDBUpdated++;
@@ -159,14 +159,14 @@ bool CWalletDB::EraseCryptedShieldedName(const uint256& chash)
 
 bool CWalletDB::WriteShieldedPurpose(const string& strAddress, const string& strPurpose)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(make_pair(string("zpurpose"), strAddress), strPurpose);
 }
 
 bool CWalletDB::WriteCryptedShieldedPurpose(const string& strAddress, const uint256& chash, const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(make_pair(string("czpurpose"), chash), vchCryptedSecret)) {
         return false;
@@ -178,14 +178,14 @@ bool CWalletDB::WriteCryptedShieldedPurpose(const string& strAddress, const uint
 
 bool CWalletDB::EraseShieldedPurpose(const string& strPurpose)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(make_pair(string("zpurpose"), strPurpose));
 }
 
 bool CWalletDB::EraseCryptedShieldedPurpose(const uint256& chash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(make_pair(string("czpurpose"), chash));
 }
@@ -361,7 +361,7 @@ bool CWalletDB::EraseCryptedTx(uint256 hash)
 
 bool CWalletDB::WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("keymeta"), vchPubKey), keyMeta, false))
@@ -381,7 +381,7 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
                                 const uint256 chash,
                                 const std::vector<unsigned char> &vchCryptedMetaDataSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
 
@@ -404,7 +404,7 @@ bool CWalletDB::WriteCryptedZKey(const libzcash::SproutPaymentAddress & addr,
                                  const std::vector<unsigned char>& vchCryptedSecret,
                                  const CKeyMetadata &keyMeta)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
 
@@ -425,7 +425,7 @@ bool CWalletDB::WriteCryptedSaplingZKey(
     const std::vector<unsigned char>& vchCryptedSecret,
     const std::vector<unsigned char>& vchCryptedMetaDataSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
     libzcash::SaplingIncomingViewingKey ivk;
@@ -458,7 +458,7 @@ bool CWalletDB::WriteCryptedSaplingExtendedFullViewingKey(
     const libzcash::SaplingExtendedFullViewingKey &extfvk,
     const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
     uint256 extfvkFinger = extfvk.fvk.GetFingerprint();
@@ -477,7 +477,7 @@ bool CWalletDB::WriteCryptedPrimarySaplingSpendingKey(
     const libzcash::SaplingExtendedSpendingKey &extsk,
     const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     uint256 extfvkFinger = extsk.ToXFVK().fvk.GetFingerprint();
 
@@ -492,14 +492,14 @@ bool CWalletDB::WriteCryptedPrimarySaplingSpendingKey(
 
 bool CWalletDB::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return WriteTxn(std::make_pair(std::string("mkey"), nID), kMasterKey, __FUNCTION__, true);
 }
 
 bool CWalletDB::WriteZKey(const libzcash::SproutPaymentAddress& addr, const libzcash::SproutSpendingKey& key, const CKeyMetadata &keyMeta)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("zkeymeta"), addr), keyMeta))
@@ -512,7 +512,7 @@ bool CWalletDB::WriteSaplingZKey(const libzcash::SaplingIncomingViewingKey &ivk,
                 const libzcash::SaplingExtendedSpendingKey &key,
                 const CKeyMetadata &keyMeta)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("sapzkeymeta"), ivk), keyMeta))
@@ -528,7 +528,7 @@ bool CWalletDB::WriteSaplingPaymentAddress(
     const libzcash::SaplingIncomingViewingKey &ivk,
     const libzcash::SaplingPaymentAddress &addr)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     return Write(std::make_pair(std::string("sapzaddr"), addr), ivk);
@@ -539,7 +539,7 @@ bool CWalletDB::WriteCryptedSaplingPaymentAddress(
     const uint256 chash,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("csapzaddr"), chash), vchCryptedSecret)) {
@@ -554,7 +554,7 @@ bool CWalletDB::WriteSaplingDiversifiedAddress(
     const libzcash::SaplingIncomingViewingKey &ivk,
     const blob88 &path)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     return Write(std::make_pair(std::string("sapzdivaddr"), addr), std::make_pair(ivk, path));
@@ -565,7 +565,7 @@ bool CWalletDB::WriteCryptedSaplingDiversifiedAddress(
     const uint256 chash,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("csapzdivaddr"), chash), vchCryptedSecret, false)) {
@@ -580,7 +580,7 @@ bool CWalletDB::WriteLastSaplingDiversifierUsed(
     const libzcash::SaplingIncomingViewingKey &ivk,
     const blob88 &path)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     return Write(std::make_pair(std::string("sapzlastdiv"), ivk), path);
@@ -591,7 +591,7 @@ bool CWalletDB::WriteLastCryptedSaplingDiversifierUsed(
     const libzcash::SaplingIncomingViewingKey &ivk,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("csapzlastdiv"), chash), vchCryptedSecret)) {
@@ -605,21 +605,21 @@ bool CWalletDB::WriteLastCryptedSaplingDiversifierUsed(
 bool CWalletDB::WritePrimarySaplingSpendingKey(
     const libzcash::SaplingExtendedSpendingKey &key)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("pspendkey"), key);
 }
 
 bool CWalletDB::WriteSproutViewingKey(const libzcash::SproutViewingKey &vk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("vkey"), vk), '1');
 }
 
 bool CWalletDB::EraseSproutViewingKey(const libzcash::SproutViewingKey &vk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(std::make_pair(std::string("vkey"), vk));
 }
@@ -627,7 +627,7 @@ bool CWalletDB::EraseSproutViewingKey(const libzcash::SproutViewingKey &vk)
 bool CWalletDB::WriteSaplingExtendedFullViewingKey(
     const libzcash::SaplingExtendedFullViewingKey &extfvk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("sapextfvk"), extfvk), '1');
 }
@@ -635,14 +635,14 @@ bool CWalletDB::WriteSaplingExtendedFullViewingKey(
 bool CWalletDB::EraseSaplingExtendedFullViewingKey(
     const libzcash::SaplingExtendedFullViewingKey &extfvk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(std::make_pair(std::string("sapextfvk"), extfvk));
 }
 
 bool CWalletDB::WriteSaplingWitnesses(const SaplingWallet& wallet)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(
             std::string("sapling_note_commitment_tree"),
@@ -652,7 +652,7 @@ bool CWalletDB::WriteSaplingWitnesses(const SaplingWallet& wallet)
 bool CWalletDB::WriteCryptedSaplingWitnesses(const uint256 chash, const std::vector<unsigned char>& vchCryptedSecret,
                                               const uint256 legacyChash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     // Stable singleton key; the value carries the content-bound hash (AES IV + integrity
@@ -672,7 +672,7 @@ bool CWalletDB::WriteIronwoodZKey(const libzcash::IronwoodIncomingViewingKey &iv
                 const libzcash::IronwoodExtendedSpendingKeyPirate &extsk,
                 const CKeyMetadata &keyMeta)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("ironzkeymeta"), ivk), keyMeta))
@@ -692,7 +692,7 @@ bool CWalletDB::WriteCryptedIronwoodZKey(
     const std::vector<unsigned char>& vchCryptedSecret,
     const std::vector<unsigned char>& vchCryptedMetaDataSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
 
@@ -730,7 +730,7 @@ bool CWalletDB::WriteCryptedIronwoodZKey(
 bool CWalletDB::WriteIronwoodFullViewingKey(
     const libzcash::IronwoodExtendedFullViewingKeyPirate &extfvk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("ironextfvk"), extfvk), '1');
 }
@@ -738,7 +738,7 @@ bool CWalletDB::WriteIronwoodFullViewingKey(
 bool CWalletDB::EraseIronwoodFullViewingKey(
     const libzcash::IronwoodExtendedFullViewingKeyPirate &extfvk)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(std::make_pair(std::string("ironextfvk"), extfvk));
 }
@@ -747,7 +747,7 @@ bool CWalletDB::WriteCryptedIronwoodFullViewingKey(
     const libzcash::IronwoodExtendedFullViewingKeyPirate &extfvk,
     const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     const bool fEraseUnencryptedKey = true;
     nWalletDBUpdated++;
     uint256 fvkFinger = extfvk.fvk.GetFingerprint();
@@ -767,7 +767,7 @@ bool CWalletDB::WriteIronwoodPaymentAddress(
     const libzcash::IronwoodPaymentAddress &addr,
     KeyScope scope)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     // Write both IVK and scope to database
@@ -779,7 +779,7 @@ bool CWalletDB::WriteCryptedIronwoodPaymentAddress(
     const uint256 chash,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("cironzaddr"), chash), vchCryptedSecret)) {
@@ -794,7 +794,7 @@ bool CWalletDB::WriteIronwoodDiversifiedAddress(
     const libzcash::IronwoodIncomingViewingKey &ivk,
     const blob88 &path)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     return Write(std::make_pair(std::string("ironzdivaddr"), addr), std::make_pair(ivk, path));
@@ -805,7 +805,7 @@ bool CWalletDB::WriteCryptedIronwoodDiversifiedAddress(
     const uint256 chash,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("cironzdivaddr"), chash), vchCryptedSecret, false)) {
@@ -821,7 +821,7 @@ bool CWalletDB::WriteLastIronwoodDiversifierUsed(
     const libzcash::IronwoodIncomingViewingKey &ivk,
     const blob88 &path)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     return Write(std::make_pair(std::string("ironzlastdiv"), ivk), path);
@@ -832,7 +832,7 @@ bool CWalletDB::WriteLastCryptedIronwoodDiversifierUsed(
     const libzcash::IronwoodIncomingViewingKey &ivk,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("cironzlastdiv"), chash), vchCryptedSecret)) {
@@ -846,7 +846,7 @@ bool CWalletDB::WriteLastCryptedIronwoodDiversifierUsed(
 bool CWalletDB::WritePrimaryIronwoodSpendingKey(
     const libzcash::IronwoodExtendedSpendingKeyPirate &key)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("pironspendkey"), key);
 }
@@ -855,7 +855,7 @@ bool CWalletDB::WriteCryptedPrimaryIronwoodSpendingKey(
     const libzcash::IronwoodExtendedSpendingKeyPirate &extsk,
     const std::vector<unsigned char>& vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     auto extfvkOpt = extsk.GetXFVK();
     if (extfvkOpt == std::nullopt) {
         return false;
@@ -876,7 +876,7 @@ bool CWalletDB::WriteCryptedPrimaryIronwoodSpendingKey(
 
 bool CWalletDB::WriteIronwoodWitnesses(const IronwoodWallet& wallet)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(
             std::string("ironwood_note_commitment_tree"),
@@ -886,7 +886,7 @@ bool CWalletDB::WriteIronwoodWitnesses(const IronwoodWallet& wallet)
 bool CWalletDB::WriteCryptedIronwoodWitnesses(const uint256 chash, const std::vector<unsigned char>& vchCryptedSecret,
                                               const uint256 legacyChash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     // Stable singleton key; the value carries the content-bound hash (AES IV + integrity
@@ -902,14 +902,14 @@ bool CWalletDB::WriteCryptedIronwoodWitnesses(const uint256 chash, const std::ve
 
 bool CWalletDB::WriteCScript(const uint160& hash, const CScript& redeemScript)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("cscript"), hash), *(const CScriptBase*)(&redeemScript), false);
 }
 
 bool CWalletDB::WriteCryptedCScript(const uint256 chash, const uint160& hash, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
 
     if (!Write(std::make_pair(std::string("ccscript"), chash), vchCryptedSecret, false)) {
@@ -922,14 +922,14 @@ bool CWalletDB::WriteCryptedCScript(const uint256 chash, const uint160& hash, co
 
 bool CWalletDB::WriteWatchOnly(const CScript &dest)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("watchs"), *(const CScriptBase*)(&dest)), '1');
 }
 
 bool CWalletDB::WriteCryptedWatchOnly(const uint256 chash, const CScript &dest, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(std::make_pair(std::string("cwatchs"), chash), vchCryptedSecret)) {
         return false;
@@ -941,81 +941,81 @@ bool CWalletDB::WriteCryptedWatchOnly(const uint256 chash, const CScript &dest, 
 
 bool CWalletDB::EraseWatchOnly(const CScript &dest)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(std::make_pair(std::string("watchs"), *(const CScriptBase*)(&dest)));
 }
 
 bool CWalletDB::EraseCryptedWatchOnly(const uint256 chash)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Erase(std::make_pair(std::string("cwatchs"), chash));
 }
 
 bool CWalletDB::WriteIsCrypted(const bool &crypted)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("iscrypted"), crypted);
 }
 
 bool CWalletDB::WriteWalletBirthday(const int& nHeight)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("walletbirthday"), nHeight);
 }
 
 bool CWalletDB::ReadWalletBirthday(int& nHeight)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Read(std::string("walletbirthday"), nHeight);
 }
 
 bool CWalletDB::WriteWalletBip39Enabled(const bool& enabled)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("walletbip39enabled"), enabled);
 }
 
 bool CWalletDB::ReadWalletBip39Enabled(bool& enabled)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Read(std::string("walletbip39enabled"), enabled);
 }
 
 bool CWalletDB::WriteBestBlock(const CBlockLocator& locator)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("bestblock"), locator);
 }
 
 bool CWalletDB::ReadBestBlock(CBlockLocator& locator)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Read(std::string("bestblock"), locator);
 }
 
 bool CWalletDB::WriteOrderPosNext(int64_t nOrderPosNext)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("orderposnext"), nOrderPosNext);
 }
 
 bool CWalletDB::WriteDefaultKey(const CPubKey& vchPubKey)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("defaultkey"), vchPubKey);
 }
 
 bool CWalletDB::WriteCryptedDefaultKey(const uint256 chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(std::string("cdefaultkey"), make_pair(chash, vchCryptedSecret))) {
         return false;
@@ -1026,26 +1026,26 @@ bool CWalletDB::WriteCryptedDefaultKey(const uint256 chash, const std::vector<un
 
 bool CWalletDB::ReadPool(int64_t nPool, CKeyPool& keypool)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Read(std::make_pair(std::string("pool"), nPool), keypool);
 }
 
 bool CWalletDB::ReadCryptedPool(int64_t nPool, std::pair<uint256, std::vector<unsigned char>> &vchCryptedSecretPair)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Read(std::make_pair(std::string("cpool"), nPool), vchCryptedSecretPair);
 }
 
 bool CWalletDB::WritePool(int64_t nPool, const CKeyPool& keypool)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::make_pair(std::string("pool"), nPool), keypool);
 }
 
 bool CWalletDB::WriteCryptedPool(int64_t nPool, const uint256 chash, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Write(std::make_pair(std::string("cpool"), nPool), std::make_pair(chash, vchCryptedSecret))) {
         return false;
@@ -1057,7 +1057,7 @@ bool CWalletDB::WriteCryptedPool(int64_t nPool, const uint256 chash, const std::
 
 bool CWalletDB::ErasePool(int64_t nPool)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     if (!Erase(std::make_pair(std::string("pool"), nPool))) {
         return false;
@@ -1070,7 +1070,7 @@ bool CWalletDB::ErasePool(int64_t nPool)
 
 bool CWalletDB::WriteMinVersion(int nVersion)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Write(std::string("minversion"), nVersion);
 }
 
@@ -1082,7 +1082,7 @@ bool CWalletDB::ReadOperationalKeyMigrated()
 
 bool CWalletDB::WriteOperationalKeyMigrated()
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     nWalletDBUpdated++;
     return Write(std::string("operationalkeymigrated"), true);
 }
@@ -1159,26 +1159,26 @@ bool CWalletDB::WriteEncryptedRecord(const std::string& strType, const std::pair
 
 bool CWalletDB::ReadAccount(const string& strAccount, CAccount& account)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     account.SetNull();
     return Read(make_pair(string("acc"), strAccount), account);
 }
 
 bool CWalletDB::WriteAccount(const string& strAccount, const CAccount& account)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Write(make_pair(string("acc"), strAccount), account);
 }
 
 bool CWalletDB::WriteAccountingEntry(const uint64_t nAccEntryNum, const CAccountingEntry& acentry)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return Write(std::make_pair(std::string("acentry"), std::make_pair(acentry.strAccount, nAccEntryNum)), acentry);
 }
 
 bool CWalletDB::WriteAccountingEntry(const CAccountingEntry& acentry)
 {
-    LogPrintf("Updating db %s\n", __func__);
+    LogPrint("sensitive", "Updating db %s\n", __func__);
     return WriteAccountingEntry(++nAccountingEntryNumber, acentry);
 }
 
@@ -1210,7 +1210,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         // is just the two items serialized one after the other
         ssKey >> strType;
 
-        LogPrint("walletdb","Loading type %s\n", strType);
+        LogPrintPrivate("walletdb", "Loading type %s\n", strType);
 
         //General Wallet Info
         if (strType == "hdseed") // encypted type is chdseed
@@ -1323,7 +1323,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                     if (pwallet->IsCrypted()) {
                         wss.vPlaintextTxs.push_back(hash);
                     }
-                    LogPrint("walletdb","Deserializing TX %s\n", hash.ToString());
+                    LogPrintPrivate("walletdb", "Deserializing TX %s\n", hash.ToString());
                 } else {
                     uint256 chash;
                     ssKey >> chash;
@@ -2414,7 +2414,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 scope = KeyScope::External;
                 // Mark that we need to rederive scopes for all addresses
                 wss.fNeedIronwoodScopeRederivation = true;
-                LogPrintf("Ironwood address loaded with old format (no scope) - will rederive scopes after load\n");
+                LogPrint("sensitive", "Ironwood address loaded with old format (no scope) - will rederive scopes after load\n");
             }
 
             wss.nIronwoodAddrs++;
@@ -2894,9 +2894,9 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         int32_t reAdded = 0;
         BOOST_FOREACH (uint256& hash, deadTxns)
         {
-            fprintf(stderr, "Removing possible orphaned staking transaction from wallet.%s\n", hash.ToString().c_str());
+            LogPrint("sensitive", "Removing possible orphaned staking transaction from wallet.%s\n", hash.ToString());
             if (!pwallet->EraseFromWallet(hash))
-                fprintf(stderr, "could not delete tx.%s\n",hash.ToString().c_str());
+                LogPrint("sensitive", "could not delete tx.%s\n", hash.ToString());
             uint256 blockhash; CTransaction tx; CBlockIndex* pindex;
             if ( GetTransaction(hash,tx,blockhash,false) && (pindex= komodo_blockindex(blockhash)) != 0 && chainActive.Contains(pindex) )
             {
@@ -2920,28 +2920,28 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 
     LogPrintf("nFileVersion = %d\n", wss.nFileVersion);
 
-    LogPrintf("Keys: %u plaintext, %u encrypted, %u w/ metadata, %u total\n",
+    LogPrint("sensitive", "Keys: %u plaintext, %u encrypted, %u w/ metadata, %u total\n",
            wss.nKeys, wss.nCKeys, wss.nKeyMeta, wss.nKeys + wss.nCKeys);
 
-    LogPrintf("SaplingKeys: %u plaintext, %u w/metadata\n",
+    LogPrint("sensitive", "SaplingKeys: %u plaintext, %u w/metadata\n",
            wss.nSaplingKeys, wss.nSaplingKeyMeta);
 
-    LogPrintf("SaplingKeys: %u encrypted, %u w/encrypted metadata\n",
+    LogPrint("sensitive", "SaplingKeys: %u encrypted, %u w/encrypted metadata\n",
            wss.nCSaplingKeys, wss.nCSaplingKeyMeta);
 
-    LogPrintf("Sapling Addresses: %u \n",wss.nSaplingAddrs);
-    LogPrintf("Encrypted Sapling Addresses: %u \n",wss.nCSaplingAddrs);
+    LogPrint("sensitive", "Sapling Addresses: %u \n",wss.nSaplingAddrs);
+    LogPrint("sensitive", "Encrypted Sapling Addresses: %u \n",wss.nCSaplingAddrs);
 
-    LogPrintf("IronwoodKeys: %u plaintext, %u w/metadata\n",
+    LogPrint("sensitive", "IronwoodKeys: %u plaintext, %u w/metadata\n",
            wss.nIronwoodKeys, wss.nIronwoodKeyMeta);
 
-    LogPrintf("IronwoodKeys: %u encrypted, %u w/encrypted metadata\n",
+    LogPrint("sensitive", "IronwoodKeys: %u encrypted, %u w/encrypted metadata\n",
            wss.nCIronwoodKeys, wss.nCIronwoodKeyMeta);
 
-    LogPrintf("Ironwood Addresses: %u \n",wss.nIronwoodAddrs);
-    LogPrintf("Encrypted Ironwood Addresses: %u \n",wss.nCIronwoodAddrs);
+    LogPrint("sensitive", "Ironwood Addresses: %u \n",wss.nIronwoodAddrs);
+    LogPrint("sensitive", "Encrypted Ironwood Addresses: %u \n",wss.nCIronwoodAddrs);
 
-    LogPrintf("Transactions: %u wallet transactions, %u archived transactions\n", wss.nWalletTx, wss.nArcTx);
+    LogPrint("sensitive", "Transactions: %u wallet transactions, %u archived transactions\n", wss.nWalletTx, wss.nArcTx);
 
     // nTimeFirstKey is only reliable if all keys have metadata
     if ((wss.nKeys + wss.nCKeys) != wss.nKeyMeta)

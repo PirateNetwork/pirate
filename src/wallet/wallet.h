@@ -1657,17 +1657,17 @@ protected:
             fRunSetBestChain = false;
             walletHeight = height; //Set Wallet height to chain height.
 
-            //Wallet Stats
+            // How many records each save writes follows the wallet's activity.
             LogPrintf("SetBestChain(): SetBestChain was successful\n");
-            LogPrintf("SetBestChain():  %i - Transactions written\n", txCount);
-            LogPrintf("SetBestChain():  %i - Transactions unchanged\n", txSkippedCount);
-            LogPrintf("SetBestChain():  %i - Archived Tx Points written\n",arcTxPointCount);
-            LogPrintf("SetBestChain():  %i - Archived Points skipped\n", arcTxPointSkipCount);
-            LogPrintf("SetBestChain():  %i - Archived Sapling Outpoints written\n", arcSaplingOutPointCount);
-            LogPrintf("SetBestChain():  %i - Archived Sapling Outpoints skipped\n", arcSaplingOutPointSkipCount);
-            LogPrintf("SetBestChain():  %i - Archived Ironwood Outpoints written\n", arcIronwoodOutPointCount);
-            LogPrintf("SetBestChain():  %i - Archived Ironwood Outpoints skipped\n", arcIronwoodOutPointSkipCount);
-            LogPrintf("SetBestChain():  %i - Payment Address written\n", paymentAddressCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Transactions written\n", txCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Transactions unchanged\n", txSkippedCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Tx Points written\n",arcTxPointCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Points skipped\n", arcTxPointSkipCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Sapling Outpoints written\n", arcSaplingOutPointCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Sapling Outpoints skipped\n", arcSaplingOutPointSkipCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Ironwood Outpoints written\n", arcIronwoodOutPointCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Archived Ironwood Outpoints skipped\n", arcIronwoodOutPointSkipCount);
+            LogPrint("sensitive", "SetBestChain():  %i - Payment Address written\n", paymentAddressCount);
             return true;
         } catch (const std::exception &exc) {
             LogPrintf("SetBestChain(): Unexpected error during atomic write: %s\n", exc.what());
@@ -2331,7 +2331,7 @@ protected:
 
         const bool fCounterChanged = nOrderPosNext != nOrderPos + 1;
         nOrderPosNext = nOrderPos + 1;
-        LogPrint("deletetx", "Reorder Tx - %i transactions, %i positions saved now, %i waiting for the next save, next position %i\n",
+        LogPrintPrivate("deletetx", "Reorder Tx - %i transactions, %i positions saved now, %i waiting for the next save, next position %i\n",
             (int)mapSorted.size(), (int)vMoved.size(), nWaiting, nOrderPosNext);
 
         // Positions written with other changes go with the next wallet save,

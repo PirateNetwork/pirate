@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -131,6 +132,20 @@ static inline bool error(const char* format)
 {
     LogPrintStr(std::string("ERROR: ") + format + "\n");
     return false;
+}
+
+/**
+ * Log under a debug category only when -debug=sensitive is also given. For
+ * lines that name transactions, notes, addresses, keys or amounts: the
+ * category alone, or debug=1, never turns them on.
+ */
+template<typename... Args>
+static inline int LogPrintPrivate(const char* category, const char* format, const Args&... args)
+{
+    if (!LogAcceptCategory(category) || !LogAcceptCategory("sensitive")) {
+        return 0;
+    }
+    return LogPrint(category, format, args...);
 }
 
 const boost::filesystem::path &ZC_GetParamsDir();

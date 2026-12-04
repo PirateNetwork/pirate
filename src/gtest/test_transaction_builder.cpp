@@ -17,6 +17,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <string>
+#include <thread>
+#include <vector>
+
 // TransactionBuilder tests. Most assertions here are transparent
 // input/output/fee/change-address cases plus one CheckSaplingTxVersion case
 // guarding Sapling spend/output rejection on a pre-Sapling transaction.
@@ -557,7 +561,43 @@ TEST(TransactionBuilder, IronwoodShieldAndSpend)
     EXPECT_FALSE(builder2.AddIronwoodSpendRaw(
         IronwoodOutPoint(tx1.GetHash(), realActionIndex), addr, noteValue, rho, rseed, ironwoodMerklePath, uint256()));
 
-    EXPECT_TRUE(builder2.ConvertRawIronwoodSpend(extsk));
+    // Only the node's own transactions are built, so the spent note's value is
+    // logged only under the sensitive debug category. Each conversion runs on a
+    // fresh thread, since a thread reads -debug once.
+    struct RestoreLogging {
+        bool fSavedDebug = fDebug;
+        bool fSavedConsole = fPrintToConsole;
+        std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+        ~RestoreLogging()
+        {
+            fDebug = fSavedDebug;
+            fPrintToConsole = fSavedConsole;
+            mapMultiArgs["-debug"] = vSavedDebug;
+        }
+    } restoreLogging;
+    fDebug = true;
+    fPrintToConsole = true;
+    auto convertAndCapture = [&](TransactionBuilder& builder, const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        bool fConverted = false;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() { fConverted = builder.ConvertRawIronwoodSpend(extsk); });
+        thread.join();
+        const std::string strLogged = testing::internal::GetCapturedStdout();
+        EXPECT_TRUE(fConverted);
+        return strLogged;
+    };
+
+    auto builderNamed = TransactionBuilder(consensusParams, 2);
+    builderNamed.InitializeIronwood(/*spendsEnabled=*/true, /*outputsEnabled=*/true, anchor);
+    ASSERT_TRUE(builderNamed.AddIronwoodSpendRaw(
+        IronwoodOutPoint(tx1.GetHash(), realActionIndex), addr, noteValue, rho, rseed, ironwoodMerklePath, anchor));
+    std::string strLogged = convertAndCapture(builderNamed, {"sensitive"});
+    EXPECT_NE(std::string::npos, strLogged.find(strprintf("Adding ironwood spend value %i\n", noteValue))) << strLogged;
+
+    strLogged = convertAndCapture(builder2, {"1"});
+    EXPECT_EQ(std::string::npos, strLogged.find("ironwood spend value")) << strLogged;
+    EXPECT_EQ(std::string::npos, strLogged.find("total ironwood value")) << strLogged;
     ASSERT_TRUE(builder2.AddIronwoodOutputRaw(recipientAddr, 25000, {}));
     ASSERT_TRUE(builder2.ConvertRawIronwoodOutput(ovk.ovk));
 

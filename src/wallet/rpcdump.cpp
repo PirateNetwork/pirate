@@ -503,7 +503,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
                       addr = vstr[4];
                       addrName = vstr[6];
                     }
-                    LogPrint("zrpc", "Importing spending key for zaddr %s\n", addr);
+                    LogPrintPrivate("zrpc", "Importing spending key for zaddr %s\n", addr);
 
                     // Only include hdKeypath and seedFpStr if we have both
                     std::optional<std::string> hdKeypath = (vstr.size() > 7) ? std::optional<std::string>(vstr[2]) : std::nullopt;
@@ -557,7 +557,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
                 if (vstr.size() == 7) {
                     std::string addr = vstr[4];
                     std::string addrName = vstr[6];
-                    LogPrint("zrpc", "Importing viewing key for zaddr %s\n", addr);
+                    LogPrintPrivate("zrpc", "Importing viewing key for zaddr %s\n", addr);
                     auto addResult = std::visit(AddViewingKeyToWallet(pwalletMain), viewingKey);
                     if (addResult == SpendingKeyExists) {
                         LogPrint("zrpc", "Skipping import of zaddr (spending key already present)\n");
@@ -605,7 +605,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
                 if (vstr.size() == 7) {
                     std::string addr = vstr[4];
                     std::string addrName = vstr[6];
-                    LogPrint("zrpc", "Importing diversified spending key for zaddr %s\n", addr);
+                    LogPrintPrivate("zrpc", "Importing diversified spending key for zaddr %s\n", addr);
                     auto addResult = std::visit(AddDiversifiedSpendingKeyToWallet(pwalletMain), diversifiedSpendingKey);
                     if (addResult == KeyAddedAddressAdded || addResult == KeyAddedAddressNotAdded) {
                         fNewShieldedKey = true;
@@ -656,7 +656,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
                 if (vstr.size() == 7) {
                     std::string addr = vstr[4];
                     std::string addrName = vstr[6];
-                    LogPrint("zrpc", "Importing diversified viewing key for zaddr %s\n", addr);
+                    LogPrintPrivate("zrpc", "Importing diversified viewing key for zaddr %s\n", addr);
                     auto addResult = std::visit(AddDiversifiedViewingKeyToWallet(pwalletMain), diversifiedViewingKey);
                     if (addResult == KeyAddedAddressAdded || addResult == KeyAddedAddressNotAdded) {
                         fNewShieldedKey = true;
@@ -708,7 +708,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
         assert(key.VerifyPubKey(pubkey));
         CKeyID keyid = pubkey.GetID();
         if (pwalletMain->HaveKey(keyid)) {
-            LogPrintf("Skipping import of %s (key already present)\n", EncodeDestination(keyid));
+            LogPrint("sensitive", "Skipping import of %s (key already present)\n", EncodeDestination(keyid));
             continue;
         }
         int64_t nTime = DecodeDumpTime(vstr[1]);
@@ -726,7 +726,7 @@ UniValue importwallet_impl(const UniValue& params, bool fHelp, bool fImportZKeys
                 fLabel = true;
             }
         }
-        LogPrintf("Importing %s...\n", EncodeDestination(keyid));
+        LogPrint("sensitive", "Importing %s...\n", EncodeDestination(keyid));
         if (!pwalletMain->AddKeyPubKey(key, pubkey)) {
             fGood = false;
             continue;

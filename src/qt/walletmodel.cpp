@@ -1242,7 +1242,9 @@ bool WalletModel::backupWallet(const QString &filename)
 // Handlers for core signals
 static void NotifyKeyStoreStatusChanged(WalletModel *walletmodel, CCryptoKeyStore *wallet)
 {
-    qDebug() << "NotifyKeyStoreStatusChanged";
+    // Unlocking and relocking bracket a send from an encrypted wallet, so the
+    // line needs sensitive as well as qt (qDebug() logs under qt alone).
+    LogPrintPrivate("qt", "GUI: NotifyKeyStoreStatusChanged\n");
     QMetaObject::invokeMethod(walletmodel, "updateStatus", Qt::QueuedConnection);
 }
 
@@ -1254,7 +1256,8 @@ static void NotifyAddressBookChanged(WalletModel *walletmodel, CWallet *wallet,
     QString strLabel = QString::fromStdString(label);
     QString strPurpose = QString::fromStdString(purpose);
 
-    qDebug() << "NotifyAddressBookChanged: " + strAddress + " " + strLabel + " isMine=" + QString::number(isMine) + " purpose=" + strPurpose + " status=" + QString::number(status);
+    LogPrintPrivate("qt", "GUI: NotifyAddressBookChanged: %s %s isMine=%d purpose=%s status=%d\n",
+                    strAddress.toStdString(), label, isMine, purpose, (int)status);
     QMetaObject::invokeMethod(walletmodel, "updateAddressBook", Qt::QueuedConnection,
                               Q_ARG(QString, strAddress),
                               Q_ARG(QString, strLabel),
@@ -1271,7 +1274,8 @@ static void NotifyZAddressBookChanged(WalletModel *walletmodel, CWallet *wallet,
     QString strLabel = QString::fromStdString(label);
     QString strPurpose = QString::fromStdString(purpose);
 
-    qDebug() << "NotifyZAddressBookChanged: " + strAddress + " " + strLabel + " isMine=" + QString::number(isMine) + " purpose=" + strPurpose + " status=" + QString::number(status);
+    LogPrintPrivate("qt", "GUI: NotifyZAddressBookChanged: %s %s isMine=%d purpose=%s status=%d\n",
+                    strAddress.toStdString(), label, isMine, purpose, (int)status);
     QMetaObject::invokeMethod(walletmodel, "updateZAddressBook", Qt::QueuedConnection,
                               Q_ARG(QString, strAddress),
                               Q_ARG(QString, strLabel),

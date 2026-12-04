@@ -1,5 +1,6 @@
 // Copyright (c) 2018 The Zcash developers
 // Copyright (c) 2024-2025 The Pirate Network developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -595,7 +596,6 @@ bool TransactionBuilder::ConvertRawIronwoodSpend(libzcash::IronwoodExtendedSpend
             addrMatched = true;
         }
         if (!addrMatched) {
-            fprintf(stderr, "Note Address %s\n", EncodePaymentAddress(vIronwoodSpends[i].addr).c_str());
             fprintf(stderr, "TransactionBuilder cannot add Ironwood Spend with FVK that does not match Address\n");
             throw std::runtime_error("TransactionBuilder cannot add Ironwood Spend with FVK that does not match Address");
         }
@@ -611,8 +611,10 @@ bool TransactionBuilder::ConvertRawIronwoodSpend(libzcash::IronwoodExtendedSpend
         }
 
         valueBalanceIronwood += vIronwoodSpends[i].value;
-        LogPrintf("Adding ironwood spend value %i\n", vIronwoodSpends[i].value);
-        LogPrintf("Adding total ironwood value %i\n", valueBalanceIronwood);
+        // Only the node's own transactions are built here, and the values are
+        // the wallet's notes.
+        LogPrint("sensitive", "Adding ironwood spend value %i\n", vIronwoodSpends[i].value);
+        LogPrint("sensitive", "Adding total ironwood value %i\n", valueBalanceIronwood);
     }
 
     // Add to list of keys to sign bundle

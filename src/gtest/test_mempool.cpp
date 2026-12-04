@@ -83,12 +83,15 @@ static void EnsurePcoinsTipWithValidInputs() {
     static FakeCoinsViewValidInputs baseView;
     static CCoinsViewCache view(&baseView);
     static CBlockIndex* fakeTip = nullptr;
-    if (fakeTip == nullptr) {
+    // A test that unloads the block index frees every entry in mapBlockIndex,
+    // this one included, so look it up again rather than trusting the pointer.
+    BlockMap::iterator it = fakeTip == nullptr ? mapBlockIndex.end() : mapBlockIndex.find(baseView.tipHash);
+    if (it == mapBlockIndex.end() || it->second != fakeTip) {
         CBlock block;
         fakeTip = new CBlockIndex(block);
         fakeTip->nHeight = 1;
         baseView.tipHash = block.GetHash();
-        mapBlockIndex.insert(std::make_pair(baseView.tipHash, fakeTip));
+        mapBlockIndex[baseView.tipHash] = fakeTip;
     }
     chainActive.SetTip(fakeTip);
     pcoinsTip = &view;

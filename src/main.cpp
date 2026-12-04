@@ -984,19 +984,22 @@ bool AddOrphanTx(const CTransaction& tx, NodeId peer) REQUIRES(cs_main)
     // 10,000 orphans, each of which is at most 5,000 bytes big is
     // at most 500 megabytes of orphans:
     unsigned int sz = GetSerializeSize(tx, SER_NETWORK, tx.nVersion);
-    if (sz > 5000)
-    {
-        LogPrint("mempool", "ignoring large orphan tx (size: %u, hash: %s)\n", sz, hash.ToString());
+    // Orphans only ever come from other nodes, so a log of them would tell
+    // their transactions from the node's own; a line that stores, ignores,
+    // evicts or accepts an orphan needs sensitive as well as mempool. A
+    // rejected orphan is logged under mempool alone, like any rejected
+    // transaction.
+    if (sz > 5000) {
+        LogPrintPrivate("mempool", "ignoring large orphan tx (size: %u, hash: %s)\n", sz, hash.ToString());
         return false;
     }
 
     // Enforce per-peer slot limit to prevent a single peer from filling the
     // entire orphan pool and starving legitimate orphans from other peers.
     unsigned int nMaxOrphanPerPeer = (unsigned int)GetArg("-maxorphanperpeer", DEFAULT_MAX_ORPHAN_PER_PEER);
-    if (mapOrphansByPeer[peer].size() >= nMaxOrphanPerPeer)
-    {
-        LogPrint("mempool", "ignoring orphan tx %s from peer=%d (per-peer limit reached)\n",
-                 hash.ToString(), peer);
+    if (mapOrphansByPeer[peer].size() >= nMaxOrphanPerPeer) {
+        LogPrintPrivate("mempool", "ignoring orphan tx %s from peer=%d (per-peer limit reached)\n",
+                        hash.ToString(), peer);
         return false;
     }
 
@@ -1006,8 +1009,8 @@ bool AddOrphanTx(const CTransaction& tx, NodeId peer) REQUIRES(cs_main)
     BOOST_FOREACH(const CTxIn& txin, tx.vin)
     mapOrphanTransactionsByPrev[txin.prevout.hash].insert(hash);
 
-    LogPrint("mempool", "stored orphan tx %s (mapsz %u prevsz %u)\n", hash.ToString(),
-             mapOrphanTransactions.size(), mapOrphanTransactionsByPrev.size());
+    LogPrintPrivate("mempool", "stored orphan tx %s (mapsz %u prevsz %u)\n", hash.ToString(),
+                    mapOrphanTransactions.size(), mapOrphanTransactionsByPrev.size());
     return true;
 }
 
@@ -1049,7 +1052,9 @@ void EraseOrphansFor(NodeId peer)
         EraseOrphanTx(hash);
         ++nErased;
     }
-    if (nErased > 0) LogPrint("mempool", "Erased %d orphan tx from peer %d\n", nErased, peer);
+    if (nErased > 0) {
+        LogPrintPrivate("mempool", "Erased %d orphan tx from peer %d\n", nErased, peer);
+    }
 }
 
 
@@ -2466,7 +2471,9 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CValidationState &state, const CTransa
                 fprintf(stderr,"accept failure.7\n");
                 return state.DoS(0, error("AcceptToMemoryPool: free transaction rejected by rate limiter"), REJECT_INSUFFICIENTFEE, "rate limited free transaction");
             }
-            LogPrint("mempool", "Rate limit dFreeCount: %g => %g\n", dFreeCount, dFreeCount+nSize);
+            // Only other nodes' transactions are offered with fLimitFree; the
+            // node's own are not, so this line needs sensitive as well.
+            LogPrintPrivate("mempool", "Rate limit dFreeCount: %g => %g\n", dFreeCount, dFreeCount+nSize);
             dFreeCount += nSize;
         }
 
@@ -8289,7 +8296,13 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
 {
     int32_t nProtocolVersion;
     const CChainParams& chainparams = Params();
-    LogPrint("net", "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
+    // The node receives other nodes' transactions but never its own, so the
+    // trace of a transaction-relay message needs sensitive as well as net.
+    if (IsTransactionRelayMessage(strCommand)) {
+        LogPrintPrivate("net", "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
+    } else {
+        LogPrint("net", "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
+    }
     //if ( KOMODO_NSPV_SUPERLITE )
     //if ( strCommand != "version" && strCommand != "verack" )
     //    fprintf(stderr, "recv: %s (%u bytes) peer=%d\n", SanitizeString(strCommand).c_str(), (int32_t)vRecv.size(), (int32_t)pfrom->GetId());
@@ -8819,7 +8832,11 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             pfrom->AddInventoryKnown(inv);
 
             bool fAlreadyHave = AlreadyHave(inv);
-            LogPrint("net", "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
+            if (inv.type == MSG_TX) {
+                LogPrintPrivate("net", "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
+            } else {
+                LogPrint("net", "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
+            }
 
             if (!fAlreadyHave && !fImporting && !fReindex && inv.type != MSG_BLOCK)
                 pfrom->AskFor(inv);
@@ -8869,11 +8886,24 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
         for (unsigned int n = 0; n < nInvCount; n++)
             vRecv >> vInv[n];
 
-        if (fDebug || (vInv.size() != 1))
-            LogPrint("net", "received getdata (%u invsz) peer=%d\n", vInv.size(), pfrom->id);
+        // A request for transactions needs sensitive as well as net, like
+        // the rest of transaction relay.
+        const bool fRequestsTx = std::any_of(vInv.begin(), vInv.end(), [](const CInv& inv) { return inv.type == MSG_TX; });
+        if (fDebug || (vInv.size() != 1)) {
+            if (fRequestsTx) {
+                LogPrintPrivate("net", "received getdata (%u invsz) peer=%d\n", vInv.size(), pfrom->id);
+            } else {
+                LogPrint("net", "received getdata (%u invsz) peer=%d\n", vInv.size(), pfrom->id);
+            }
+        }
 
-        if ((fDebug && vInv.size() > 0) || (vInv.size() == 1))
-            LogPrint("net", "received getdata for: %s peer=%d\n", vInv[0].ToString(), pfrom->id);
+        if ((fDebug && vInv.size() > 0) || (vInv.size() == 1)) {
+            if (vInv[0].type == MSG_TX) {
+                LogPrintPrivate("net", "received getdata for: %s peer=%d\n", vInv[0].ToString(), pfrom->id);
+            } else {
+                LogPrint("net", "received getdata for: %s peer=%d\n", vInv[0].ToString(), pfrom->id);
+            }
+        }
 
         pfrom->vRecvGetData.insert(pfrom->vRecvGetData.end(), vInv.begin(), vInv.end());
         ProcessGetData(pfrom);
@@ -9034,10 +9064,13 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             RelayTransaction(tx);
             vWorkQueue.push_back(inv.hash);
 
-            LogPrint("mempool", "AcceptToMemoryPool: peer=%d %s: accepted %s (poolsz %u)\n",
-                     pfrom->id, pfrom->cleanSubVer,
-                     tx.GetHash().ToString(),
-                     mempool.mapTx.size());
+            // Only other nodes' transactions arrive here, and the node's own
+            // log nothing like it, so the line needs sensitive as well as
+            // mempool.
+            LogPrintPrivate("mempool", "AcceptToMemoryPool: peer=%d %s: accepted %s (poolsz %u)\n",
+                            pfrom->id, pfrom->cleanSubVer,
+                            tx.GetHash().ToString(),
+                            mempool.mapTx.size());
 
             // Recursively process any orphan transactions that depended on this one
             set<NodeId> setMisbehaving;
@@ -9064,7 +9097,7 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
                         continue;
                     if (AcceptToMemoryPool(mempool, stateDummy, orphanTx, true, &fMissingInputs2))
                     {
-                        LogPrint("mempool", "   accepted orphan tx %s\n", orphanHash.ToString());
+                        LogPrintPrivate("mempool", "   accepted orphan tx %s\n", orphanHash.ToString());
                         RelayTransaction(orphanTx);
                         vWorkQueue.push_back(orphanHash);
                         vEraseQueue.push_back(orphanHash);
@@ -9105,8 +9138,9 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
             unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
             unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
-            if (nEvicted > 0)
-                LogPrint("mempool", "mapOrphan overflow, removed %u tx\n", nEvicted);
+            if (nEvicted > 0) {
+                LogPrintPrivate("mempool", "mapOrphan overflow, removed %u tx\n", nEvicted);
+            }
         } else {
             assert(recentRejects);
             recentRejects->insert(tx.GetHash());
@@ -9122,7 +9156,10 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
                 // case.
                 int nDoS = 0;
                 if (!state.IsInvalid(nDoS) || nDoS == 0) {
-                    LogPrintf("Force relaying tx %s from whitelisted peer=%d\n", tx.GetHash().ToString(), pfrom->id);
+                    // The relayed transaction can still be mined, and only
+                    // other nodes' transactions are relayed this way, so the
+                    // line is logged only under sensitive.
+                    LogPrint("sensitive", "Force relaying tx %s from whitelisted peer=%d\n", tx.GetHash().ToString(), pfrom->id);
                     RelayTransaction(tx);
                 } else {
                     LogPrintf("Not relaying invalid transaction %s from whitelisted peer=%d (%s (code %d))\n",
@@ -9396,13 +9433,18 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
                 ostringstream ss;
                 ss << strMsg << " code " << itostr(ccode) << ": " << strReason;
 
-                if (strMsg == "block" || strMsg == "tx")
-                {
+                if (strMsg == "block" || strMsg == "tx") {
                     uint256 hash;
                     vRecv >> hash;
                     ss << ": hash " << hash.ToString();
                 }
-                LogPrint("net", "Reject %s\n", SanitizeString(ss.str()));
+                // A transaction's reject is part of transaction relay, which
+                // needs sensitive as well as net.
+                if (strMsg == "tx") {
+                    LogPrintPrivate("net", "Reject %s\n", SanitizeString(ss.str()));
+                } else {
+                    LogPrint("net", "Reject %s\n", SanitizeString(ss.str()));
+                }
             } catch (const std::ios_base::failure&) {
                 // Avoid feedback loops by preventing reject messages from triggering a new reject message.
                 LogPrint("net", "Unparseable reject message received\n");
@@ -9868,8 +9910,15 @@ bool SendMessages(CNode* pto, bool fSendTrickle)
             const CInv& inv = (*pto->mapAskFor.begin()).second;
             if (!AlreadyHave(inv))
             {
-                if (fDebug)
-                    LogPrint("net", "Requesting %s peer=%d\n", inv.ToString(), pto->id);
+                // Only other nodes' transactions are requested, so a
+                // transaction's line needs sensitive as well as net.
+                if (fDebug) {
+                    if (inv.type == MSG_TX) {
+                        LogPrintPrivate("net", "Requesting %s peer=%d\n", inv.ToString(), pto->id);
+                    } else {
+                        LogPrint("net", "Requesting %s peer=%d\n", inv.ToString(), pto->id);
+                    }
+                }
                 vGetData.push_back(inv);
                 if (vGetData.size() >= 1000)
                 {

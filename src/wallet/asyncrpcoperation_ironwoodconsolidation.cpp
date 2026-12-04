@@ -103,17 +103,20 @@ void AsyncRPCOperation_ironwoodconsolidation::main()
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
 
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 }
 
 bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
-    LogPrint("zrpcunsafe", "%s: Beginning AsyncRPCOperation_ironwoodconsolidation.\n", getId());
+    LogPrintPrivate("zrpcunsafe", "%s: Beginning AsyncRPCOperation_ironwoodconsolidation.\n", getId());
     
     // Get consensus parameters and check for network upgrade compatibility
     auto consensusParams = Params().GetConsensus();
     auto nextActivationHeight = NextActivationHeight(targetHeight_, consensusParams);
     if (nextActivationHeight && targetHeight_ + IRONWOOD_CONSOLIDATION_EXPIRY_DELTA >= nextActivationHeight.value()) {
-        LogPrint("zrpcunsafe", "%s: Ironwood consolidation txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
+        LogPrintPrivate("zrpcunsafe", "%s: Ironwood consolidation txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
         {
             LOCK2(cs_main, pwalletMain->cs_wallet);
             pwalletMain->nextIronwoodConsolidation = pwalletMain->ironwoodConsolidationInterval + chainActive.Tip()->nHeight;
@@ -202,7 +205,7 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
         // unspent notes remain or they cannot cover the fee.
         while (true) {
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Stopping Ironwood consolidation inner loop (cancelled or shutdown).\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Stopping Ironwood consolidation inner loop (cancelled or shutdown).\n", getId());
                 break;
             }
             CNoteLockGuard noteLocks(pwalletMain);
@@ -243,7 +246,7 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->GetIronwoodNoteMerklePaths(ops, ironwoodMerklePaths, anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Merkle Path not found for Ironwood note. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Merkle Path not found for Ironwood note. Stopping.\n", getId());
                     break;
                 }
             }
@@ -253,7 +256,7 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 builder.SetExpiryHeight(chainActive.Tip()->nHeight + IRONWOOD_CONSOLIDATION_EXPIRY_DELTA);
             }
-            LogPrint("zrpcunsafe", "%s: Building Ironwood consolidation transaction with %d inputs, output amount=%s\n",
+            LogPrintPrivate("zrpcunsafe", "%s: Building Ironwood consolidation transaction with %d inputs, output amount=%s\n",
                     getId(), ironwoodEntries.size(), FormatMoney(outputAmount));
 
             bool buildFailed = false;
@@ -263,7 +266,7 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
                 if (!builder.AddIronwoodSpendRaw(entry.op, entry.address,
                                                 ironwoodNote.value(), ironwoodNote.rho(),
                                                 ironwoodNote.rseed(), ironwoodMerklePaths[i], anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to add Ironwood spend for note %s:%d. Stopping.\n",
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to add Ironwood spend for note %s:%d. Stopping.\n",
                             getId(), entry.op.hash.ToString(), entry.op.n);
                     buildFailed = true;
                     break;
@@ -276,49 +279,49 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
             builder.InitializeIronwood(true, true, anchor);
 
             if (!builder.ConvertRawIronwoodSpend(extsk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to convert raw Ironwood spends. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to convert raw Ironwood spends. Stopping.\n", getId());
                 break;
             }
 
             builder.SetFee(fIronwoodConsolidationTxFee);
 
             if (!builder.AddIronwoodOutputRaw(addr, outputAmount, std::nullopt)) {
-                LogPrint("zrpcunsafe", "%s: Failed to add Ironwood output. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to add Ironwood output. Stopping.\n", getId());
                 break;
             }
 
             libzcash::IronwoodFullViewingKey fvk;
             if (!extsk.sk.DeriveFVK(&fvk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to get FVK from spending key. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to get FVK from spending key. Stopping.\n", getId());
                 break;
             }
             libzcash::IronwoodOutgoingViewingKey ovk;
             if (!fvk.DeriveOVK(&ovk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to get OVK from FVK. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to get OVK from FVK. Stopping.\n", getId());
                 break;
             }
             builder.ConvertRawIronwoodOutput(ovk.ovk);
 
             auto buildResult = builder.Build();
             if (!buildResult.IsTx()) {
-                LogPrint("zrpcunsafe", "%s: Failed to build Ironwood consolidation transaction. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to build Ironwood consolidation transaction. Stopping.\n", getId());
                 break;
             }
             auto tx = buildResult.GetTxOrThrow();
 
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Canceled. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Canceled. Stopping.\n", getId());
                 break;
             }
 
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->CommitAutomatedTx(tx)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to commit Ironwood consolidation transaction. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to commit Ironwood consolidation transaction. Stopping.\n", getId());
                     break;
                 }
             }
-            LogPrint("zrpcunsafe", "%s: Committed Ironwood consolidation transaction with txid=%s\n", getId(), tx.GetHash().ToString());
+            LogPrintPrivate("zrpcunsafe", "%s: Committed Ironwood consolidation transaction with txid=%s\n", getId(), tx.GetHash().ToString());
             amountConsolidated += outputAmount;
             numTxCreated++;
             consolidationTxIds.push_back(tx.GetHash().ToString());
@@ -331,7 +334,7 @@ bool AsyncRPCOperation_ironwoodconsolidation::main_impl() {
         pwalletMain->fIronwoodConsolidationRunning = false;
     }
 
-    LogPrint("zrpcunsafe", "%s: Created %d Ironwood consolidation transactions with total output amount=%s\n", getId(), numTxCreated, FormatMoney(amountConsolidated));
+    LogPrintPrivate("zrpcunsafe", "%s: Created %d Ironwood consolidation transactions with total output amount=%s\n", getId(), numTxCreated, FormatMoney(amountConsolidated));
     setConsolidationResult(numTxCreated, amountConsolidated, consolidationTxIds);
     return true;
 }

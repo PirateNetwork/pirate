@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -274,18 +275,20 @@ bool LogAcceptCategory(const char* category)
         bool fExplicitCategory = setCategories.count(string(category)) != 0;
 
         // threadlock logs every lock wait/take/release with thread IDs -
-        // far too verbose to fold into blanket debug=1/debug=, so it only
-        // turns on when named explicitly (debug=threadlock).
-        if (string(category) == "threadlock")
-        {
-            if (!fExplicitCategory)
+        // far too verbose to fold into blanket debug=1/debug=. sensitive
+        // names transactions, notes, addresses and amounts, which a log
+        // shared for help must not carry. Each only turns on when named
+        // explicitly (debug=threadlock, debug=sensitive).
+        if (string(category) == "threadlock" || string(category) == "sensitive") {
+            if (!fExplicitCategory) {
                 return false;
-        }
-        // if not debugging everything and not debugging specific category, LogPrint does nothing.
-        else if (setCategories.count(string("")) == 0 &&
-            setCategories.count(string("1")) == 0 &&
-            !fExplicitCategory)
+            }
+        } else if (setCategories.count(string("")) == 0 &&
+                   setCategories.count(string("1")) == 0 &&
+                   !fExplicitCategory) {
+            // if not debugging everything and not debugging specific category, LogPrint does nothing.
             return false;
+        }
     }
     return true;
 }

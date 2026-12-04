@@ -151,10 +151,10 @@ AsyncRPCOperation_mergetoaddress::AsyncRPCOperation_mergetoaddress(
     // =================================================================
     
     // Log operation initialization with appropriate detail level
-    if (LogAcceptCategory("zrpcunsafe")) {
-        LogPrint("zrpcunsafe", "%s: z_mergetoaddress initialized (params=%s)\n", getId(), contextInfo.write());
+    if (LogAcceptCategory("zrpcunsafe") && LogAcceptCategory("sensitive")) {
+        LogPrintPrivate("zrpcunsafe", "%s: z_mergetoaddress initialized (params=%s)\n", getId(), contextInfo.write());
     } else {
-        LogPrint("zrpc", "%s: z_mergetoaddress initialized\n", getId());
+        LogPrintPrivate("zrpc", "%s: z_mergetoaddress initialized\n", getId());
     }
 
     // Lock input resources to prevent concurrent operations from using them
@@ -256,7 +256,10 @@ void AsyncRPCOperation_mergetoaddress::main()
     } else {
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 
     // Clean up locked resources
     unlock_utxos();
@@ -346,16 +349,16 @@ bool AsyncRPCOperation_mergetoaddress::main_impl()
     // STEP 3: Log transaction composition for debugging
     // =================================================================
     
-    LogPrint(isPureTaddrOnlyTx ? "zrpc" : "zrpcunsafe", "%s: spending %s to send %s with fee %s\n",
-             getId(), FormatMoney(totalInputAmount), FormatMoney(sendAmount), FormatMoney(minersFee));
-    LogPrint("zrpc", "%s: transparent input: %s\n", getId(), FormatMoney(totalTransparentInputs));
-    LogPrint("zrpcunsafe", "%s: private input: %s\n", getId(), FormatMoney(totalShieldedInputs));
+    LogPrintPrivate(isPureTaddrOnlyTx ? "zrpc" : "zrpcunsafe", "%s: spending %s to send %s with fee %s\n",
+                    getId(), FormatMoney(totalInputAmount), FormatMoney(sendAmount), FormatMoney(minersFee));
+    LogPrintPrivate("zrpc", "%s: transparent input: %s\n", getId(), FormatMoney(totalTransparentInputs));
+    LogPrintPrivate("zrpcunsafe", "%s: private input: %s\n", getId(), FormatMoney(totalShieldedInputs));
     if (isToTaddr_) {
-        LogPrint("zrpc", "%s: transparent output: %s\n", getId(), FormatMoney(sendAmount));
+        LogPrintPrivate("zrpc", "%s: transparent output: %s\n", getId(), FormatMoney(sendAmount));
     } else {
-        LogPrint("zrpcunsafe", "%s: private output: %s\n", getId(), FormatMoney(sendAmount));
+        LogPrintPrivate("zrpcunsafe", "%s: private output: %s\n", getId(), FormatMoney(sendAmount));
     }
-    LogPrint("zrpc", "%s: fee: %s\n", getId(), FormatMoney(minersFee));
+    LogPrintPrivate("zrpc", "%s: fee: %s\n", getId(), FormatMoney(minersFee));
 
     // =================================================================
     // STEP 4: Configure transaction builder and consensus parameters

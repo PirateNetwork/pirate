@@ -12,6 +12,9 @@
 
 #include <gtest/gtest.h>
 #include <list>
+#include <string>
+#include <thread>
+#include <vector>
 
 // CTxMemPool container-mechanics tests: remove/cascade of dependent
 // transactions, fee-rate index ordering, removeWithoutBranchId, and
@@ -228,3 +231,56 @@ TEST_F(mempool_tests_bitcoin, SetSanityCheck) {
     EXPECT_EQ(pool.GetCheckFrequency(), 0);
 }
 
+namespace {
+// Restores the logging globals a test changes to capture log lines.
+struct RestoreLogging {
+    bool fSavedDebug = fDebug;
+    bool fSavedConsole = fPrintToConsole;
+    std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+    ~RestoreLogging()
+    {
+        fDebug = fSavedDebug;
+        fPrintToConsole = fSavedConsole;
+        mapMultiArgs["-debug"] = vSavedDebug;
+    }
+};
+} // namespace
+
+// Prioritising a transaction names it only under sensitive: a log taken with
+// debug=1 still says what happened, without naming the transaction.
+TEST_F(mempool_tests_bitcoin, PrioritisedTransactionNamedOnlyUnderSensitive)
+{
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].prevout = COutPoint(GetRandHash(), 0);
+    tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    tx.vout[0].nValue = COIN;
+    const uint256 hash = tx.GetHash();
+
+    RestoreLogging restoreLogging;
+    fPrintToConsole = true;
+    fDebug = true;
+
+    // Returns what adding and prioritising the transaction logs. On a fresh
+    // thread, since a thread reads -debug once.
+    auto prioritise = [&](const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        CTxMemPool pool(CFeeRate(0));
+        TestMemPoolEntryHelper entry;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() {
+            pool.addUnchecked(hash, entry.FromTx(tx));
+            pool.PrioritiseTransaction(hash, hash.ToString(), 1.0, 1000);
+        });
+        thread.join();
+        return testing::internal::GetCapturedStdout();
+    };
+
+    std::string strLogged = prioritise({"1"});
+    EXPECT_EQ(std::string::npos, strLogged.find(hash.ToString())) << strLogged;
+    EXPECT_NE(std::string::npos, strLogged.find("PrioritiseTransaction: priority += ")) << strLogged;
+
+    strLogged = prioritise({"sensitive"});
+    EXPECT_NE(std::string::npos, strLogged.find("PrioritiseTransaction: " + hash.ToString())) << strLogged;
+}

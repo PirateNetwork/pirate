@@ -1971,7 +1971,7 @@ UniValue z_buildrawtransaction(const UniValue& params, bool fHelp, const CPubKey
   //Sapling
   bool saplingInitialized = false;
   if (tb.vSaplingSpends.size() > 0) {
-      LogPrintf("Adding Sapling Spends\n");
+      LogPrint("sensitive", "Adding Sapling Spends\n");
       libzcash::SaplingExtendedSpendingKey primarySaplingKey;
       uint256 primaryAnchor;
 
@@ -2022,7 +2022,7 @@ UniValue z_buildrawtransaction(const UniValue& params, bool fHelp, const CPubKey
   //Ironwood
   bool ironwoodInitialized = false;
   if (tb.vIronwoodSpends.size() > 0) {
-      LogPrintf("Adding Ironwood Spends\n");
+      LogPrint("sensitive", "Adding Ironwood Spends\n");
       libzcash::IronwoodExtendedSpendingKeyPirate primaryIronwoodKey;
       uint256 primaryAnchor;
 

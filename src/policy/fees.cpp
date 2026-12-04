@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2015 The Bitcoin developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -306,8 +307,9 @@ void CBlockPolicyEstimator::removeTx(uint256 hash)
 {
     std::map<uint256, TxStatsInfo>::iterator pos = mapMemPoolTxs.find(hash);
     if (pos == mapMemPoolTxs.end()) {
-        LogPrint("estimatefee", "Blockpolicy error mempool tx %s not found for removeTx\n",
-                 hash.ToString().c_str());
+        LogPrint("estimatefee", "Blockpolicy error mempool tx not found for removeTx\n");
+        LogPrintPrivate("estimatefee", "Blockpolicy error mempool tx %s not found for removeTx\n",
+                        hash.ToString().c_str());
         return;
     }
     TxConfirmStats *stats = pos->second.stats;
@@ -392,8 +394,9 @@ void CBlockPolicyEstimator::processTransaction(const CTxMemPoolEntry& entry, boo
     unsigned int txHeight = entry.GetHeight();
     uint256 hash = entry.GetTx().GetHash();
     if (mapMemPoolTxs[hash].stats != NULL) {
-        LogPrint("estimatefee", "Blockpolicy error mempool tx %s already being tracked\n",
-                 hash.ToString().c_str());
+        LogPrint("estimatefee", "Blockpolicy error mempool tx already being tracked\n");
+        LogPrintPrivate("estimatefee", "Blockpolicy error mempool tx %s already being tracked\n",
+                        hash.ToString().c_str());
 	return;
     }
 
@@ -424,7 +427,13 @@ void CBlockPolicyEstimator::processTransaction(const CTxMemPoolEntry& entry, boo
     double curPri = entry.GetPriority(txHeight);
     mapMemPoolTxs[hash].blockHeight = txHeight;
 
-    LogPrint("estimatefee", "Blockpolicy mempool tx %s ", hash.ToString().substr(0,10));
+    // This line continues below, so name the transaction on it, not on a
+    // separate line.
+    if (LogAcceptCategory("sensitive")) {
+        LogPrintPrivate("estimatefee", "Blockpolicy mempool tx %s ", hash.ToString().substr(0,10));
+    } else {
+        LogPrint("estimatefee", "Blockpolicy mempool tx ");
+    }
     // Record this as a priority estimate
     if (entry.GetFee() == 0 || isPriDataPoint(feeRate, curPri)) {
         mapMemPoolTxs[hash].stats = &priStats;

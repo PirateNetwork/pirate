@@ -17,6 +17,7 @@
 
 #include <cstring>
 #include <stdint.h>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -592,3 +593,87 @@ TEST_F(util_tests_bitcoin, LogAcceptCategory_ThreadlockExcludedFromBlanketDebug)
     mapMultiArgs["-debug"] = origDebugArgs;
 }
 
+// sensitive names transactions and the wallet's notes, addresses and amounts,
+// so a log taken with debug=1 to share for help must not include it. Like
+// threadlock, it only turns on when named explicitly.
+TEST_F(util_tests_bitcoin, LogAcceptCategory_SensitiveExcludedFromBlanketDebug)
+{
+    auto checkOnFreshThread = [](const char* category) {
+        bool result = false;
+        std::thread t([&]() { result = LogAcceptCategory(category); });
+        t.join();
+        return result;
+    };
+
+    bool origFDebug = fDebug;
+    std::vector<std::string> origDebugArgs = mapMultiArgs["-debug"];
+    fDebug = true;
+
+    mapMultiArgs["-debug"] = {"1"};
+    EXPECT_TRUE(checkOnFreshThread("zrpcunsafe"));
+    EXPECT_FALSE(checkOnFreshThread("sensitive"));
+
+    mapMultiArgs["-debug"] = {""};
+    EXPECT_FALSE(checkOnFreshThread("sensitive"));
+
+    // Naming a different category doesn't turn it on either.
+    mapMultiArgs["-debug"] = {"zrpcunsafe"};
+    EXPECT_FALSE(checkOnFreshThread("sensitive"));
+
+    mapMultiArgs["-debug"] = {"sensitive"};
+    EXPECT_TRUE(checkOnFreshThread("sensitive"));
+    EXPECT_FALSE(checkOnFreshThread("net"));
+
+    mapMultiArgs["-debug"] = {"1", "sensitive"};
+    EXPECT_TRUE(checkOnFreshThread("net"));
+    EXPECT_TRUE(checkOnFreshThread("sensitive"));
+
+    // Without -debug at all, nothing is logged.
+    fDebug = false;
+    EXPECT_FALSE(checkOnFreshThread("sensitive"));
+
+    fDebug = origFDebug;
+    mapMultiArgs["-debug"] = origDebugArgs;
+}
+
+// LogPrintPrivate logs only when both its category and sensitive are on.
+TEST_F(util_tests_bitcoin, LogPrintPrivate_RequiresCategoryAndSensitive)
+{
+    bool origFDebug = fDebug;
+    bool origPrintToConsole = fPrintToConsole;
+    std::vector<std::string> origDebugArgs = mapMultiArgs["-debug"];
+    fDebug = true;
+    fPrintToConsole = true;
+
+    // On a fresh thread, since a thread reads -debug once.
+    auto logOnFreshThread = [](const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        testing::internal::CaptureStdout();
+        std::thread t([]() {
+            LogPrintPrivate("mempool", "private detail %s\n", "abc123");
+            LogPrintPrivate("mempool", "private detail without args\n");
+        });
+        t.join();
+        return testing::internal::GetCapturedStdout();
+    };
+
+    for (const std::vector<std::string>& vDebug : std::vector<std::vector<std::string>>{
+             {"1"}, {"mempool"}, {"sensitive"}, {"net", "sensitive"}}) {
+        EXPECT_EQ("", logOnFreshThread(vDebug)) << vDebug.size();
+    }
+
+    for (const std::vector<std::string>& vDebug : std::vector<std::vector<std::string>>{
+             {"mempool", "sensitive"}, {"1", "sensitive"}}) {
+        std::string strLogged = logOnFreshThread(vDebug);
+        EXPECT_NE(std::string::npos, strLogged.find("private detail abc123\n")) << strLogged;
+        EXPECT_NE(std::string::npos, strLogged.find("private detail without args\n")) << strLogged;
+    }
+
+    // Without -debug at all, nothing is logged.
+    fDebug = false;
+    EXPECT_EQ("", logOnFreshThread({"mempool", "sensitive"}));
+
+    fDebug = origFDebug;
+    fPrintToConsole = origPrintToConsole;
+    mapMultiArgs["-debug"] = origDebugArgs;
+}

@@ -675,7 +675,7 @@ public:
             // Build indexes now that all data is loaded
             buildIndexes();
             
-            LogPrintf("Lazy loading complete: %d records from %d transactions cached and indexed\n", 
+            LogPrint("sensitive", "Lazy loading complete: %d records from %d transactions cached and indexed\n", 
                      decomposedTxCache.size(), txHashIndex.size());
             
             // Rebuild cachedWallet with default filters (show all transactions)
@@ -831,7 +831,7 @@ public:
                           const QString &addrPrefix, qint64 minAmount, 
                           bool showInactive, int limitParents)
     {
-        LogPrintf("Rebuilding cachedWallet with filters from decomposedTxCache (%d records from %d txs, limit=%d parents)...\n", 
+        LogPrint("sensitive", "Rebuilding cachedWallet with filters from decomposedTxCache (%d records from %d txs, limit=%d parents)...\n", 
                  decomposedTxCache.size(), txHashIndex.size(), limitParents);
         
         // Clear current cachedWallet

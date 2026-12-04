@@ -751,7 +751,7 @@ IronwoodPaymentAddress CWallet::GenerateNewIronwoodDiversifiedAddress(bool fLega
             metadata.hdKeypath = "m/32'/" + std::to_string(coinType) + "'/" + std::to_string(account) + "'";
             metadata.seedFp = hdChain.seedFp;
 
-            LogPrintf("Ironwood Keypath %s\n", metadata.hdKeypath);
+            LogPrint("sensitive", "Ironwood Keypath %s\n", metadata.hdKeypath);
 
             // Increment childkey index
             accountCounter++;
@@ -1693,7 +1693,7 @@ bool CWallet::RederiveIronwoodAddressScopes()
         }
     }
     
-    LogPrintf("RederiveIronwoodAddressScopes: Complete - updated %d addresses, %d failed\n", updated, failed);
+    LogPrint("sensitive", "RederiveIronwoodAddressScopes: Complete - updated %d addresses, %d failed\n", updated, failed);
     
     return (failed == 0);
 }
@@ -4951,15 +4951,16 @@ void CWallet::ProcessSaplingBlockTransactions(const CBlockIndex* pblockindex, co
                     assert(saplingWallet.IsNoteTracked(txid, j, position));
                     pwtx->mapSaplingNoteData[op].setPosition(position);
 
-                    if (LogAcceptCategory("saplingwallet")) {
+                    if (LogAcceptCategory("saplingwallet") && LogAcceptCategory("sensitive")) {
                         const uint256 treeRoot = saplingWallet.GetLatestAnchor();
-                        LogPrint("saplingwallet", "Sapling Wallet - Note tracked: txid=%s outidx=%d position=%llu root=%s\n",
+                        LogPrintPrivate("saplingwallet", "Sapling Wallet - Note tracked: txid=%s outidx=%d position=%llu root=%s\n",
                             txid.ToString(), j, (unsigned long long)position, treeRoot.ToString());
                     }
                     
                     // Sanity check: position should be less than tree size
                     if (position == UINT64_MAX) {
-                        LogPrintf("ERROR: Sapling Wallet - Invalid position (UINT64_MAX) for tracked note txid=%s outidx=%d\n",
+                        LogPrintf("ERROR: Sapling Wallet - Invalid position (UINT64_MAX) for a tracked note\n");
+                        LogPrint("sensitive", "Sapling Wallet - the note with the invalid position: txid=%s outidx=%d\n",
                             txid.ToString(), j);
                     }
 
@@ -5028,15 +5029,16 @@ void CWallet::ProcessIronwoodBlockTransactions(const CBlockIndex* pblockindex, c
                     assert(ironwoodWallet.IsNoteTracked(txid, j, position));
                     pwtx->mapIronwoodNoteData[op].setPosition(position);
 
-                    if (LogAcceptCategory("ironwoodwallet")) {
+                    if (LogAcceptCategory("ironwoodwallet") && LogAcceptCategory("sensitive")) {
                         const uint256 treeRoot = ironwoodWallet.GetLatestAnchor();
-                        LogPrint("ironwoodwallet", "Ironwood Wallet - Note tracked: txid=%s outidx=%d position=%llu root=%s\n",
+                        LogPrintPrivate("ironwoodwallet", "Ironwood Wallet - Note tracked: txid=%s outidx=%d position=%llu root=%s\n",
                             txid.ToString(), j, (unsigned long long)position, treeRoot.ToString());
                     }
                     
                     // Sanity check: position should be less than tree size
                     if (position == UINT64_MAX) {
-                        LogPrintf("ERROR: Ironwood Wallet - Invalid position (UINT64_MAX) for tracked note txid=%s outidx=%d\n",
+                        LogPrintf("ERROR: Ironwood Wallet - Invalid position (UINT64_MAX) for a tracked note\n");
+                        LogPrint("sensitive", "Ironwood Wallet - the note with the invalid position: txid=%s outidx=%d\n",
                             txid.ToString(), j);
                     }
 
@@ -5473,11 +5475,11 @@ void CWallet::IncrementSaplingWallet(const CBlockIndex* pindex, const CBlock* pb
 
             nMinimumHeight = std::max(nMinimumHeight, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_SAPLING].nActivationHeight);
 
-            LogPrint("\n\nsaplingwallet", "Sapling Wallet - rebuilding wallet from block %i\n\n", nMinimumHeight);
+            LogPrintPrivate("saplingwallet", "Sapling Wallet - rebuilding wallet from block %i\n\n", nMinimumHeight);
 
             //No transactions exists to begin wallet at this hieght
             if (nMinimumHeight > pindex->nHeight) {
-                LogPrint("\n\nsaplingwallet", "Sapling Wallet - no transactions exist at height %i to rebuild wallet\n\n", nMinimumHeight);
+                LogPrintPrivate("saplingwallet", "Sapling Wallet - no transactions exist at height %i to rebuild wallet\n\n", nMinimumHeight);
                 saplingWallet.Reset();
                 return;
             }
@@ -5511,7 +5513,9 @@ void CWallet::IncrementSaplingWallet(const CBlockIndex* pindex, const CBlock* pb
 
                 if (GetTime() >= nNow2 + 60) {
                     nNow2 = GetTime();
-                    LogPrintf("Rebuilding Sapling Wallet for block %d. Progress=%f\n", pblockindex->nHeight, Checkpoints::GuessVerificationProgress(Params().Checkpoints(), pblockindex));
+                    // The height would let a reader work back to the wallet's oldest note.
+                    LogPrintf("Rebuilding Sapling Wallet. Progress=%f\n", Checkpoints::GuessVerificationProgress(Params().Checkpoints(), pblockindex));
+                    LogPrint("sensitive", "Rebuilding Sapling Wallet for block %d\n", pblockindex->nHeight);
                 }
 
                 //Report Progress to the GUI and log file
@@ -5701,11 +5705,11 @@ void CWallet::IncrementIronwoodWallet(const CBlockIndex* pindex, const CBlock* p
 
             nMinimumHeight = std::max(nMinimumHeight, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_IRONWOOD].nActivationHeight);
 
-            LogPrint("\n\nironwoodwallet", "Ironwood Wallet - rebuilding wallet from block %i\n\n", nMinimumHeight);
+            LogPrintPrivate("ironwoodwallet", "Ironwood Wallet - rebuilding wallet from block %i\n\n", nMinimumHeight);
 
             //No transactions exists to begin wallet at this hieght
             if (nMinimumHeight > pindex->nHeight) {
-                LogPrint("\n\nironwoodwallet", "Ironwood Wallet - no transactions exist at height %i to rebuild wallet\n\n", nMinimumHeight);
+                LogPrintPrivate("ironwoodwallet", "Ironwood Wallet - no transactions exist at height %i to rebuild wallet\n\n", nMinimumHeight);
                 ironwoodWallet.Reset();
                 return;
             }
@@ -5737,7 +5741,9 @@ void CWallet::IncrementIronwoodWallet(const CBlockIndex* pindex, const CBlock* p
 
                 if (GetTime() >= nNow2 + 60) {
                     nNow2 = GetTime();
-                    LogPrintf("Rebuilding Ironwood Wallet for block %d. Progress=%f\n", pblockindex->nHeight, Checkpoints::GuessVerificationProgress(Params().Checkpoints(), pblockindex));
+                    // The height would let a reader work back to the wallet's oldest note.
+                    LogPrintf("Rebuilding Ironwood Wallet. Progress=%f\n", Checkpoints::GuessVerificationProgress(Params().Checkpoints(), pblockindex));
+                    LogPrint("sensitive", "Rebuilding Ironwood Wallet for block %d\n", pblockindex->nHeight);
                 }
 
                 //Report Progress to the GUI and log file
@@ -7128,8 +7134,9 @@ void CWallet::UpdateSaplingNullifierNoteMapWithTx(CWalletTx* wtx) {
                 libzcash::SaplingIncomingViewingKey ivkInternal;
                 if (extfvk.DeriveIVKinternal(&ivkInternal) && nd.ivk == ivkInternal) {
                     if (!extfvk.DeriveNKinternal(&nk_for_nullifier)) {
-                        LogPrintf("ERROR: DeriveNKinternal failed for output %d in tx %s\n",
-                                  op.n, wtx->GetHash().ToString());
+                        LogPrintf("ERROR: DeriveNKinternal failed for a wallet note\n");
+                        LogPrint("sensitive", "DeriveNKinternal failed for output %d in tx %s\n",
+                                 op.n, wtx->GetHash().ToString());
                         assert(false);
                     }
                 }
@@ -7145,8 +7152,9 @@ void CWallet::UpdateSaplingNullifierNoteMapWithTx(CWalletTx* wtx) {
 
                 if (!optNullifier) {
                     // This should not happen. If it does, maybe the position has been corrupted or miscalculated?
-                    LogPrintf("ERROR: ComputeNullifierFromOutput failed for output %d in tx %s\n", 
-                              op.n, wtx->GetHash().ToString());
+                    LogPrintf("ERROR: ComputeNullifierFromOutput failed for a wallet note\n");
+                    LogPrint("sensitive", "ComputeNullifierFromOutput failed for output %d in tx %s\n",
+                             op.n, wtx->GetHash().ToString());
                     assert(false);
                 }
                 
@@ -7216,8 +7224,9 @@ void CWallet::UpdateIronwoodNullifierNoteMapWithTx(CWalletTx* wtx) {
 
                if (!optNullifier) {
                    // This should not happen. If it does, maybe the witness or action data is corrupted?
-                   LogPrintf("ERROR: ComputeNullifierFromAction failed for action %d in tx %s\n", 
-                             op.n, wtx->GetHash().ToString());
+                   LogPrintf("ERROR: ComputeNullifierFromAction failed for a wallet note\n");
+                   LogPrint("sensitive", "ComputeNullifierFromAction failed for action %d in tx %s\n",
+                            op.n, wtx->GetHash().ToString());
                    assert(false);
                }
                
@@ -7290,6 +7299,19 @@ void CWallet::UpdateNullifierNoteMapForBlock(const CBlock *pblock) {
  * This function is critical for maintaining wallet state consistency and
  * ensuring all transaction-related data structures remain synchronized.
  */
+#ifdef ENABLE_SYSTEM_COMMAND
+//! Runs a -walletnotify command. It holds a wallet transaction's txid, and a
+//! line per failure would time each of the wallet's, so failures are logged
+//! only under the sensitive debug category.
+static void RunWalletNotifyCommand(const std::string& strCommand)
+{
+    int nErr = ::system(strCommand.c_str());
+    if (nErr) {
+        LogPrint("sensitive", "-walletnotify error: system(%s) returned %d\n", strCommand, nErr);
+    }
+}
+#endif
+
 bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletDB* pwalletdb, int nHeight, bool fRescan)
 {
     uint256 hash = wtxIn.GetHash();
@@ -7327,7 +7349,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletD
                 wtx.nTimeSmart = blocktime;
                 wtx.nTimeReceived = blocktime;
             } else {
-                LogPrintf("AddToWallet(): found %s in block %s not in index\n", wtxIn.GetHash().ToString(),wtxIn.hashBlock.ToString());
+                LogPrint("sensitive", "AddToWallet(): found %s in block %s not in index\n", wtxIn.GetHash().ToString(), wtxIn.hashBlock.ToString());
             }
         }
 
@@ -7365,8 +7387,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletD
         // with competing spends, so a new attempt cannot appear to be oldest.
         AddToSpends(hash);
 
-        //// debug print
-        LogPrintf("AddToWallet %s  %s%s\n", wtxIn.GetHash().ToString(), (fInsertedNew ? "new" : ""), (fUpdated ? "update" : ""));
+        LogPrint("sensitive", "AddToWallet %s  %s%s\n", wtxIn.GetHash().ToString(), (fInsertedNew ? "new" : ""), (fUpdated ? "update" : ""));
 
         // Write to disk and update tx archive map
         if (fInsertedNew || fUpdated) {
@@ -7392,9 +7413,13 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletD
         {
             boost::replace_all(strCmd, "%s", wtxIn.GetHash().GetHex());
 #ifdef ENABLE_SYSTEM_COMMAND
-            boost::thread t(runCommand, strCmd); // thread runs free
+            boost::thread t(RunWalletNotifyCommand, strCmd); // thread runs free
 #else
-            LogPrintf("Wallet notification skipped: %s\nTo enable, rebuild with: ./configure CXXFLAGS=\"-DENABLE_SYSTEM_COMMAND\"\n", strCmd);
+            // Init says once that notifications are skipped. A line here would
+            // mark each of the wallet's transactions, and its command line
+            // names the transaction, so it goes under the sensitive debug
+            // category only.
+            LogPrint("sensitive", "Wallet notification skipped: %s\n", strCmd);
 #endif
         }
 
@@ -7517,7 +7542,7 @@ void CWallet::AddToWalletIfInvolvingMe(
                                     if (EncodeDestination(dest) == strWhiteListAddress)
                                     {
                                         fIsFromWhiteList = true;
-                                        LogPrintf("tx.%s passed wallet filter! whitelistaddress.%s\n", vtx[i].GetHash().ToString(),EncodeDestination(dest));
+                                        LogPrint("sensitive", "tx.%s passed wallet filter! whitelistaddress.%s\n", vtx[i].GetHash().ToString(), EncodeDestination(dest));
                                         break;
                                     }
                                 }
@@ -7525,7 +7550,7 @@ void CWallet::AddToWalletIfInvolvingMe(
                         }
                         if (!fIsFromWhiteList)
                         {
-                            LogPrintf("tx.%s is NOT passed wallet filter!\n", vtx[i].GetHash().ToString());
+                            LogPrint("sensitive", "tx.%s is NOT passed wallet filter!\n", vtx[i].GetHash().ToString());
                             continue;
                         }
                     }
@@ -7896,7 +7921,6 @@ static void DecryptIronwoodNoteWorker(
             nd.cmx = ironwoodNote.cmx();
             nd.fNoteDataInitialized = true;
 
-            LogPrintf("\n\nIronwood Transaction Found %s, %i\n\n", vHash[i].ToString(), vPosition[i]);
             if (nd.value >= minTxValue) {
                 //Only add notes greater then this value
                 //dust filter
@@ -8360,8 +8384,6 @@ bool CWallet::GetSaplingNoteMerklePaths(std::vector<SaplingOutPoint> notes,
                 return false;
             }
 
-            LogPrintf("\nGot Path\n");
-
             //Calculate the anchor
             uint256 anchor;
             auto vOutputs = wtx->GetSaplingOutputs();
@@ -8369,9 +8391,6 @@ bool CWallet::GetSaplingNoteMerklePaths(std::vector<SaplingOutPoint> notes,
             if (!saplingWallet.GetPathRootWithCMU(saplingMerklePaths[i], cmu, anchor)) {
                 return false;
             }
-
-            LogPrintf("Got Anchor %s\n\n", anchor.ToString());
-            LogPrintf("Sapling Wallet Anchor %s\n\n", saplingWallet.GetLatestAnchor().ToString());
 
             //Check first anchor found and assert all following achors match
             if (!rt) {
@@ -8432,8 +8451,6 @@ bool CWallet::GetIronwoodNoteMerklePaths(std::vector<IronwoodOutPoint> notes,
                 return false;
             }
 
-            LogPrintf("\nGot Path\n");
-
             //Calculate the anchor
             uint256 anchor;
             auto vActions = wtx->GetIronwoodActions();
@@ -8441,9 +8458,6 @@ bool CWallet::GetIronwoodNoteMerklePaths(std::vector<IronwoodOutPoint> notes,
             if (!ironwoodWallet.GetPathRootWithCMU(ironwoodMerklePaths[i], cmu, anchor)) {
                 return false;
             }
-
-            LogPrintf("Got Anchor %s\n\n", anchor.ToString());
-            LogPrintf("Ironwood Wallet Anchor %s\n\n", ironwoodWallet.GetLatestAnchor().ToString());
 
             //Check first anchor found and assert all following achors match
             if (!rt) {
@@ -10019,7 +10033,7 @@ bool CWallet::DeleteTransactions(std::vector<uint256> &removeTxs, std::vector<ui
             if (fRemoveFromSpends) {
                 RemoveFromSpends(removeTxs[i]);
             }
-            LogPrint("deletetx","Delete Tx - Deleting tx %s, %i.\n", removeTxs[i].ToString(),i);
+            LogPrintPrivate("deletetx", "Delete Tx - Deleting tx %s, %i.\n", removeTxs[i].ToString(),i);
         } else {
             throw std::runtime_error("Unable to delete a wallet transaction from the database");
         }
@@ -10038,7 +10052,7 @@ bool CWallet::DeleteTransactions(std::vector<uint256> &removeTxs, std::vector<ui
             if (!fRescan) {
                 NotifyTransactionChanged(this, removeArcTxs[i], CT_DELETED);
             }
-            LogPrint("deletetx","Delete Tx - Deleting Arc tx %s, %i.\n", removeArcTxs[i].ToString(),i);
+            LogPrintPrivate("deletetx", "Delete Tx - Deleting Arc tx %s, %i.\n", removeArcTxs[i].ToString(),i);
         }
     }
 
@@ -10134,7 +10148,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
             txUnConfirmed++;
 
           if (wtxDepth < nDeleteAfter && wtxDepth >= 0) {
-            LogPrint("deletetx","DeleteTx - Transaction above minimum depth, tx %s\n", pwtx->GetHash().ToString());
+            LogPrintPrivate("deletetx", "DeleteTx - Transaction above minimum depth, tx %s\n", pwtx->GetHash().ToString());
             deleteTx = false;
             txSaveCount++;
             continue;
@@ -10143,7 +10157,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
           if (wtxDepth == -1) {
             //Enabled by default
             if (!fTxConflictDeleteEnabled) {
-              LogPrint("deletetx","DeleteTx - Conflict delete is not enabled tx %s\n", pwtx->GetHash().ToString());
+              LogPrintPrivate("deletetx", "DeleteTx - Conflict delete is not enabled tx %s\n", pwtx->GetHash().ToString());
               deleteTx = false;
               txSaveCount++;
               continue;
@@ -10165,7 +10179,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
             for (auto & pair : pwtx->mapSaplingNoteData) {
               const SaplingNoteData& nd = pair.second;
               if (!nd.fNoteDataInitialized || !nd.nullifier || pwalletMain->GetSaplingSpendDepth(*nd.nullifier) <= fDeleteTransactionsAfterNBlocks) {
-                LogPrint("deletetx","DeleteTx - Unspent sapling input tx %s\n", pwtx->GetHash().ToString());
+                LogPrintPrivate("deletetx", "DeleteTx - Unspent sapling input tx %s\n", pwtx->GetHash().ToString());
                 deleteTx = false;
                 break;
               }
@@ -10183,7 +10197,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
                 const uint256& parentHash = pwalletMain->mapSaplingNullifiersToNotes[saplingNullifier].hash;
                 const CWalletTx* parent = pwalletMain->GetWalletTx(parentHash);
                 if (parent != NULL && parentHash != wtxid) {
-                  LogPrint("deletetx","DeleteTx - Parent of sapling tx %s found\n", pwtx->GetHash().ToString());
+                  LogPrintPrivate("deletetx", "DeleteTx - Parent of sapling tx %s found\n", pwtx->GetHash().ToString());
                   deleteTx = false;
                   continue;
                 }
@@ -10202,7 +10216,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
             for (auto & pair : pwtx->mapIronwoodNoteData) {
               const IronwoodNoteData& nd = pair.second;
               if (!nd.fNoteDataInitialized || !nd.nullifier || pwalletMain->GetIronwoodSpendDepth(*nd.nullifier) <= fDeleteTransactionsAfterNBlocks) {
-                LogPrint("deletetx","DeleteTx - Unspent ironwood input tx %s\n", pwtx->GetHash().ToString());
+                LogPrintPrivate("deletetx", "DeleteTx - Unspent ironwood input tx %s\n", pwtx->GetHash().ToString());
                 deleteTx = false;
                 break;
               }
@@ -10220,7 +10234,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
                 const uint256& parentHash = pwalletMain->mapIronwoodNullifiersToNotes[ironwoodNullifier].hash;
                 const CWalletTx* parent = pwalletMain->GetWalletTx(parentHash);
                 if (parent != NULL && parentHash != wtxid) {
-                  LogPrint("deletetx","DeleteTx - Parent of ironwood tx %s found\n", pwtx->GetHash().ToString());
+                  LogPrintPrivate("deletetx", "DeleteTx - Parent of ironwood tx %s found\n", pwtx->GetHash().ToString());
                   deleteTx = false;
                   continue;
                 }
@@ -10240,7 +10254,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
             for (auto & pair : pwtx->mapSproutNoteData) {
               const SproutNoteData& nd = pair.second;
               if (!nd.nullifier || pwalletMain->GetSproutSpendDepth(*nd.nullifier) <= fDeleteTransactionsAfterNBlocks) {
-                LogPrint("deletetx","DeleteTx - Unspent sprout input tx %s\n", pwtx->GetHash().ToString());
+                LogPrintPrivate("deletetx", "DeleteTx - Unspent sprout input tx %s\n", pwtx->GetHash().ToString());
                 deleteTx = false;
                 continue;
               }
@@ -10260,7 +10274,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
                   const uint256& parentHash = pwalletMain->mapSproutNullifiersToNotes[nullifier].hash;
                   const CWalletTx* parent = pwalletMain->GetWalletTx(parentHash);
                   if (parent != NULL && parentHash != wtxid) {
-                    LogPrint("deletetx","DeleteTx - Parent of sprout tx %s found\n", pwtx->GetHash().ToString());
+                    LogPrintPrivate("deletetx", "DeleteTx - Parent of sprout tx %s found\n", pwtx->GetHash().ToString());
                     deleteTx = false;
                     continue;
                   }
@@ -10279,7 +10293,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
               ExtractDestination(pwtx->vout[i].scriptPubKey, address);
               if(IsMine(pwtx->vout[i])) {
                 if (pwalletMain->GetSpendDepth(pwtx->GetHash(), i) <= fDeleteTransactionsAfterNBlocks) {
-                  LogPrint("deletetx","DeleteTx - Unspent transparent input tx %s\n", pwtx->GetHash().ToString());
+                  LogPrintPrivate("deletetx", "DeleteTx - Unspent transparent input tx %s\n", pwtx->GetHash().ToString());
                   deleteTx = false;
                   continue;
                 }
@@ -10297,7 +10311,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
               const uint256& parentHash = txin.prevout.hash;
               const CWalletTx* parent = pwalletMain->GetWalletTx(txin.prevout.hash);
               if (parent != NULL && parentHash != wtxid) {
-                LogPrint("deletetx","DeleteTx - Parent of transparent tx %s found\n", pwtx->GetHash().ToString());
+                LogPrintPrivate("deletetx", "DeleteTx - Parent of transparent tx %s found\n", pwtx->GetHash().ToString());
                 deleteTx = false;
                 continue;
               }
@@ -10310,7 +10324,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
 
             //Keep Last N Transactions
             if (mapSorted.size() - txCount < fKeepLastNTransactions + txConflictCount + txUnConfirmed) {
-              LogPrint("deletetx","DeleteTx - Transaction set position %i, tx %s\n", mapSorted.size() - txCount, wtxid.ToString());
+              LogPrintPrivate("deletetx", "DeleteTx - Transaction set position %i, tx %s\n", mapSorted.size() - txCount, wtxid.ToString());
               deleteTx = false;
               txSaveCount++;
               continue;
@@ -10339,7 +10353,7 @@ bool CWallet::DeleteWalletTransactions(const CBlockIndex* pindex, bool fRescan) 
 
         auto deleteTime = GetTime();
         LogPrint("deletetx","Delete Tx - Time to Delete %s\n", DateTimeStrFormat("%H:%M:%S", deleteTime - selectTime));
-        LogPrintf("Delete Tx - Total Transaction Count %i, Transactions Deleted %i\n", txCount, int(removeTxs.size()));
+        LogPrint("sensitive", "Delete Tx - Total Transaction Count %i, Transactions Deleted %i\n", txCount, int(removeTxs.size()));
 
         if (runCompact) {
           CWalletDB::Compact(*bitdb,strWalletFile);
@@ -10386,19 +10400,19 @@ bool CWallet::initalizeArcTx() {
         if (wtx.GetDepthInMainChain() > 0) {
             map<uint256, ArchiveTxPoint>::iterator ait = mapArcTxs.find(wtxid);
             if (ait == mapArcTxs.end()){
-                LogPrint("deletetx","initalizeArcTx - tx %s missing from mapArcTxs, triggering rescan\n", wtxid.ToString());
+                LogPrintPrivate("deletetx", "initalizeArcTx - tx %s missing from mapArcTxs, triggering rescan\n", wtxid.ToString());
                 return false;
             }
         }
 
         //Check for sporutdata and rescan if found to remove
         if (wtx.mapSproutNoteData.size() > 0) {
-            LogPrint("deletetx","initalizeArcTx - tx %s has sprout note data, triggering rescan\n", wtxid.ToString());
+            LogPrintPrivate("deletetx", "initalizeArcTx - tx %s has sprout note data, triggering rescan\n", wtxid.ToString());
             return false;
         }
 
         //Initalize in memory saplingnotedata
-        LogPrint("deletetx","initalizeArcTx - tx %s: %u sapling outputs, %u in mapSaplingNoteData\n",
+        LogPrintPrivate("deletetx", "initalizeArcTx - tx %s: %u sapling outputs, %u in mapSaplingNoteData\n",
             wtxid.ToString(), wtx.GetSaplingOutputsCount(), wtx.mapSaplingNoteData.size());
         for (uint32_t i = 0; i < wtx.GetSaplingOutputsCount(); ++i) {
             auto op = SaplingOutPoint(wtxid, i);
@@ -10432,7 +10446,7 @@ bool CWallet::initalizeArcTx() {
                         nd.fNoteDataInitialized = true;
                         it->second.mapSaplingNoteData[op] = nd;
                         saplingInitialized++;
-                        LogPrint("deletetx","initalizeArcTx - tx %s output %u initialized (value=%li)\n",
+                        LogPrintPrivate("deletetx", "initalizeArcTx - tx %s output %u initialized (value=%li)\n",
                             wtxid.ToString(), i, nd.value);
                         decryptSuccess = true;
                         break;
@@ -10440,14 +10454,16 @@ bool CWallet::initalizeArcTx() {
                 }
                 if (!decryptSuccess) {
                     saplingFailed++;
-                    LogPrintf("initalizeArcTx - tx %s output %u decryption FAILED (tried %u IVKs)\n",
-                        wtxid.ToString(), i, (unsigned)setSaplingIncomingViewingKeys.size());
+                    LogPrintf("initalizeArcTx - a wallet note's decryption FAILED (tried %u IVKs)\n",
+                        (unsigned)setSaplingIncomingViewingKeys.size());
+                    LogPrint("sensitive", "initalizeArcTx - tx %s output %u decryption FAILED\n",
+                        wtxid.ToString(), i);
                 }
             }
         }
 
         //Initalize in memory ironwoodnotedata
-        LogPrint("deletetx","initalizeArcTx - tx %s: %u ironwood actions, %u in mapIronwoodNoteData\n",
+        LogPrintPrivate("deletetx", "initalizeArcTx - tx %s: %u ironwood actions, %u in mapIronwoodNoteData\n",
             wtxid.ToString(), wtx.GetIronwoodActionsCount(), wtx.mapIronwoodNoteData.size());
         for (uint32_t i = 0; i < wtx.GetIronwoodActionsCount(); ++i) {
             auto op = IronwoodOutPoint(wtxid, i);
@@ -10472,7 +10488,7 @@ bool CWallet::initalizeArcTx() {
                         nd.fNoteDataInitialized = true;
                         it->second.mapIronwoodNoteData[op] = nd;
                         ironwoodInitialized++;
-                        LogPrint("deletetx","initalizeArcTx - tx %s action %u initialized (value=%li)\n",
+                        LogPrintPrivate("deletetx", "initalizeArcTx - tx %s action %u initialized (value=%li)\n",
                             wtxid.ToString(), i, nd.value);
                         decryptSuccess = true;
                         break;
@@ -10480,8 +10496,10 @@ bool CWallet::initalizeArcTx() {
                 }
                 if (!decryptSuccess) {
                     ironwoodFailed++;
-                    LogPrintf("initalizeArcTx - tx %s action %u decryption FAILED (tried %u IVKs)\n",
-                        wtxid.ToString(), i, (unsigned)setIronwoodIncomingViewingKeys.size());
+                    LogPrintf("initalizeArcTx - a wallet note's decryption FAILED (tried %u IVKs)\n",
+                        (unsigned)setIronwoodIncomingViewingKeys.size());
+                    LogPrint("sensitive", "initalizeArcTx - tx %s action %u decryption FAILED\n",
+                        wtxid.ToString(), i);
                 }
             }
         }
@@ -10494,7 +10512,7 @@ bool CWallet::initalizeArcTx() {
         AddToArcTxs(wtx, txHeight, arcTx);
     }
 
-    LogPrintf("initalizeArcTx - complete: %d txs, sapling initialized=%d failed=%d, ironwood initialized=%d failed=%d\n",
+    LogPrint("sensitive", "initalizeArcTx - complete: %d txs, sapling initialized=%d failed=%d, ironwood initialized=%d failed=%d\n",
         txTotal, saplingInitialized, saplingFailed, ironwoodInitialized, ironwoodFailed);
 
   return true;
@@ -10870,7 +10888,7 @@ bool CWalletTx::RelayWalletTransaction()
         if (GetDepthInMainChain() == 0)
         {
             // if tx is expired, dont relay
-            LogPrintf("Relaying wtx %s\n", GetHash().ToString());
+            LogPrint("sensitive", "Relaying wtx %s\n", GetHash().ToString());
             RelayTransaction((CTransaction)*this, /* fLocalOrigin */ true);
             return true;
         }
@@ -11335,7 +11353,7 @@ void CWallet::ResendWalletTransactions(int64_t nBestBlockTime)
     // block was found:
     std::vector<uint256> relayed = ResendWalletTransactionsBefore(nBestBlockTime-5*60);
     if (!relayed.empty())
-        LogPrintf("%s: rebroadcast %u unconfirmed transactions\n", __func__, relayed.size());
+        LogPrint("sensitive", "%s: rebroadcast %u unconfirmed transactions\n", __func__, relayed.size());
 }
 
 /** @} */ // end of mapWallet
@@ -11933,11 +11951,11 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, int nConfMine, int
                 nValueRet += vValue[i].first;
             }
 
-        LogPrint("selectcoins", "SelectCoins() best subset: ");
+        LogPrintPrivate("selectcoins", "SelectCoins() best subset: ");
         for (unsigned int i = 0; i < vValue.size(); i++)
             if (vfBest[i])
-                LogPrint("selectcoins", "%s", FormatMoney(vValue[i].first));
-        LogPrint("selectcoins", "total %s\n", FormatMoney(nBest));
+                LogPrintPrivate("selectcoins", "%s", FormatMoney(vValue[i].first));
+        LogPrintPrivate("selectcoins", "total %s\n", FormatMoney(nBest));
     }
 
     return true;
@@ -12546,7 +12564,7 @@ bool CWallet::CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey)
 {
     {
         LOCK2(cs_main, cs_wallet);
-        LogPrintf("CommitTransaction:\n%s", wtxNew.ToString());
+        LogPrint("sensitive", "CommitTransaction:\n%s", wtxNew.ToString());
         {
             // This is only to keep the database open to defeat the auto-flush for the
             // duration of this scope.  This is the only place where this optimization
@@ -13155,7 +13173,7 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
                     throw runtime_error("TopUpKeyPool(): writing generated key failed");
             }
             setKeyPool.insert(nEnd);
-            LogPrintf("keypool added key %d, size=%u\n", nEnd, setKeyPool.size());
+            LogPrint("sensitive", "keypool added key %d, size=%u\n", nEnd, setKeyPool.size());
         }
     }
     return true;
@@ -13241,7 +13259,7 @@ void CWallet::KeepKey(int64_t nIndex)
         CWalletDB walletdb(strWalletFile);
         walletdb.ErasePool(nIndex);
     }
-    LogPrintf("keypool keep %d\n", nIndex);
+    LogPrint("sensitive", "keypool keep %d\n", nIndex);
 }
 
 /**
@@ -13958,7 +13976,7 @@ bool CWallet::MigrateAddressBookToEncrypted()
             if (!SetZAddressBook(address, strName, strPurpose, false))
                 return false;
         }
-        LogPrintf("Encrypted %u address book and %u shielded address book entries stored in plaintext\n",
+        LogPrint("sensitive", "Encrypted %u address book and %u shielded address book entries stored in plaintext\n",
             (unsigned int)setPlaintextAddressBook.size(), (unsigned int)setPlaintextZAddressBook.size());
         setPlaintextAddressBook.clear();
         setPlaintextZAddressBook.clear();
@@ -15338,7 +15356,7 @@ KeyAddResult AddDiversifiedViewingKeyToWallet::operator()(const libzcash::Invali
 KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::SproutSpendingKey &sk) const {
     auto addr = sk.address();
     if (log){
-        LogPrint("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
+        LogPrintPrivate("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
     }
     if (m_wallet->HaveSproutSpendingKey(addr)) {
         return KeyAlreadyExists;
@@ -15366,7 +15384,7 @@ KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::SaplingExtendedS
     auto addr = sk.DefaultAddress();
     {
         if (log){
-            LogPrint("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
+            LogPrintPrivate("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
         }
         // Don't throw error in case a key is already there
         if (m_wallet->HaveSaplingSpendingKey(extfvk)) {
@@ -15425,7 +15443,7 @@ KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::IronwoodExtended
 
     {
         if (log){
-            LogPrint("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
+            LogPrintPrivate("zrpc", "Importing zaddr %s...\n", EncodePaymentAddress(addr));
         }
         // Don't throw error in case a key is already there
         if (m_wallet->HaveIronwoodSpendingKey(extfvk)) {

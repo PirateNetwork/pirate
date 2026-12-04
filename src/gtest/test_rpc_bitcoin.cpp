@@ -21,6 +21,10 @@
 
 #include <univalue.h>
 
+#include <string>
+#include <thread>
+#include <vector>
+
 // Ported Bitcoin Core RPC unit tests covering transparent-pool surfaces:
 // rawtransaction parameter handling and signing, monetary value parsing,
 // JSON parsing helpers, and ban-list RPCs. Pool-agnostic infrastructure
@@ -78,6 +82,103 @@ UniValue CallRPC(string args)
 
 
 class rpc_tests_bitcoin : public BitcoinTestingSetup {};
+
+// An RPC's method names the wallet's activity, such as a send, so it is
+// logged only under rpc together with sensitive, which debug=1 doesn't turn on.
+TEST_F(rpc_tests_bitcoin, MethodLoggedOnlyWithSensitive)
+{
+    struct RestoreLogging {
+        bool fSavedDebug = fDebug;
+        bool fSavedConsole = fPrintToConsole;
+        std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+        ~RestoreLogging()
+        {
+            fDebug = fSavedDebug;
+            fPrintToConsole = fSavedConsole;
+            mapMultiArgs["-debug"] = vSavedDebug;
+        }
+    } restoreLogging;
+    fDebug = true;
+    fPrintToConsole = true;
+
+    UniValue request(UniValue::VOBJ);
+    request.pushKV("method", "z_sendmany");
+    request.pushKV("params", UniValue(UniValue::VARR));
+    request.pushKV("id", 1);
+
+    // Parses the request on a fresh thread, since a thread reads -debug once.
+    auto parseOnFreshThread = [&](const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() {
+            JSONRequest jreq;
+            jreq.parse(request);
+            EXPECT_EQ("z_sendmany", jreq.strMethod);
+        });
+        thread.join();
+        return testing::internal::GetCapturedStdout();
+    };
+
+    for (const std::vector<std::string>& vDebug : std::vector<std::vector<std::string>>{
+             {"1"}, {"rpc"}, {"sensitive"}}) {
+        const std::string strLogged = parseOnFreshThread(vDebug);
+        EXPECT_EQ(std::string::npos, strLogged.find("z_sendmany")) << strLogged;
+    }
+
+    const std::string strLogged = parseOnFreshThread({"rpc", "sensitive"});
+    EXPECT_NE(std::string::npos, strLogged.find("ThreadRPCServer method=z_sendmany\n")) << strLogged;
+}
+
+// walletpassphrase queues the relock timer, so queuing a timer marks an
+// unlock, which usually comes just before a send. The line is logged only
+// under rpc together with sensitive.
+TEST_F(rpc_tests_bitcoin, TimerLoggedOnlyWithSensitive)
+{
+    class NullTimerInterface : public RPCTimerInterface
+    {
+    public:
+        const char* Name() { return "null"; }
+        RPCTimerBase* NewTimer(boost::function<void(void)>& func, int64_t millis) { return new RPCTimerBase(); }
+    };
+    struct RestoreState {
+        NullTimerInterface timerInterface;
+        bool fSavedDebug = fDebug;
+        bool fSavedConsole = fPrintToConsole;
+        std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
+        RestoreState()
+        {
+            RPCRegisterTimerInterface(&timerInterface);
+        }
+        ~RestoreState()
+        {
+            RPCCancelRunLater("lockwallet");
+            RPCUnregisterTimerInterface(&timerInterface);
+            fDebug = fSavedDebug;
+            fPrintToConsole = fSavedConsole;
+            mapMultiArgs["-debug"] = vSavedDebug;
+        }
+    } restoreState;
+    fDebug = true;
+    fPrintToConsole = true;
+
+    // Queues the timer on a fresh thread, since a thread reads -debug once.
+    auto queueOnFreshThread = [&](const std::vector<std::string>& vDebug) {
+        mapMultiArgs["-debug"] = vDebug;
+        testing::internal::CaptureStdout();
+        std::thread thread([&]() { RPCRunLater("lockwallet", []() {}, 60); });
+        thread.join();
+        return testing::internal::GetCapturedStdout();
+    };
+
+    for (const std::vector<std::string>& vDebug : std::vector<std::vector<std::string>>{
+             {"1"}, {"rpc"}, {"sensitive"}}) {
+        const std::string strLogged = queueOnFreshThread(vDebug);
+        EXPECT_EQ(std::string::npos, strLogged.find("queue run of timer")) << strLogged;
+    }
+
+    const std::string strLogged = queueOnFreshThread({"rpc", "sensitive"});
+    EXPECT_NE(std::string::npos, strLogged.find("queue run of timer lockwallet in 60 seconds (using null)\n")) << strLogged;
+}
 
 TEST_F(rpc_tests_bitcoin, rpc_rawparams)
 {

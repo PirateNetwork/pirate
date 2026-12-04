@@ -222,8 +222,8 @@ bool AsyncRPCOperation_shieldcoinbase::main_impl()
     }
 
     CAmount shieldAmount = totalInputAmount - minersFee;
-    LogPrint("zrpc", "%s: spending %s to shield %s with fee %s\n",
-             getId(), FormatMoney(totalInputAmount), FormatMoney(shieldAmount), FormatMoney(minersFee));
+    LogPrintPrivate("zrpc", "%s: spending %s to shield %s with fee %s\n",
+                    getId(), FormatMoney(totalInputAmount), FormatMoney(shieldAmount), FormatMoney(minersFee));
 
     return std::visit(ShieldToAddress(this, shieldAmount), tozaddr_);
 }

@@ -717,6 +717,9 @@ public:
     SOCKET hSocket;
     CCriticalSection cs_hSocket;
     CDataStream ssSend;
+    //! Whether the message being built relays transactions, so its trace line
+    //! needs sensitive as well as net. Set by BeginMessage().
+    bool fSendTraceSensitive;
     size_t nSendSize; // total size of all vSendMsg entries
     size_t nSendOffset; // offset inside the first vSendMsg already sent
     uint64_t nSendBytes;
@@ -1225,6 +1228,12 @@ class CTransaction;
 //! outbound Tor/I2P peers - see ShouldRestrictRelayToPrivacyPeers. Leave
 //! false (the default) when relaying a transaction that arrived from a
 //! peer, so it continues to propagate to all peers as before.
+//! True for the messages that relay transactions: tx, inv, getdata, notfound,
+//! mempool and reject. The node sends its own transactions but never receives
+//! them, so a trace of these messages would tell its own transactions from
+//! other nodes'; they are traced only under net together with sensitive.
+bool IsTransactionRelayMessage(const std::string& strCommand);
+
 void RelayTransaction(const CTransaction& tx, bool fLocalOrigin = false);
 void RelayTransaction(const CTransaction& tx, const CDataStream& ss, bool fLocalOrigin = false);
 //! Whether a connection counts as a "privacy" peer - i.e. one we can relay

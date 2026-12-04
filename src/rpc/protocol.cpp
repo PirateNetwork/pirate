@@ -1,5 +1,6 @@
 // Copyright (c) 2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -70,8 +71,6 @@ string JSONRPCReply(const UniValue& result, const UniValue& error, const UniValu
 
 UniValue JSONRPCError(int code, const string& message)
 {
-    printf("JSONRPCError(): %s\n",message.c_str() );
-
     UniValue error(UniValue::VOBJ);
     error.push_back(Pair("code", code));
     error.push_back(Pair("message", message));

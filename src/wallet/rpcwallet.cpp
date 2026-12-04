@@ -1141,7 +1141,7 @@ UniValue cleanwallettransactions(const UniValue& params, bool fHelp, const CPubK
     BOOST_FOREACH (uint256& hash, TxToRemove)
     {
         pwalletMain->EraseFromWallet(hash);
-        LogPrintf("Erased %s from wallet.\n",hash.ToString().c_str());
+        LogPrint("sensitive", "Erased %s from wallet.\n", hash.ToString());
     }
 
     // build return JSON for stats.
@@ -7910,10 +7910,10 @@ int32_t komodo_notaryvin(CMutableTransaction &txNew, uint8_t *notarypub33, const
         }
         PrecomputedTransactionData txdata(txNewConst, allPrevOutputs);
         signSuccess = ProduceSignature(TransactionSignatureCreator(&keystore, &txNewConst, txdata, 0, nValue, SIGHASH_ALL), pk, sigdata, consensusBranchId);
-        if (!signSuccess)
-            LogPrintf("notaryvin failed to create signature (tried to spend %s -> notaryvin)\n", out.ToString());
-        else
-        {
+        if (!signSuccess) {
+            LogPrintf("notaryvin failed to create signature\n");
+            LogPrint("sensitive", "notaryvin tried to spend %s\n", out.ToString());
+        } else {
             UpdateTransaction(txNew, 0, sigdata);
             siglen = sigdata.scriptSig.size();
             break;

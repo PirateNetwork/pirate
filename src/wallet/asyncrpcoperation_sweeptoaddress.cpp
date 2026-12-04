@@ -127,16 +127,19 @@ void AsyncRPCOperation_sweeptoaddress::main()
         logMessage += strprintf(", error=%s)\n", getErrorMessage());
     }
 
-    LogPrintf("%s", logMessage);
+    // Only the node's own operations log here, and the txid, or an error that
+    // may give amounts, ties the log to the wallet, so even a failure is logged
+    // only under the sensitive debug category.
+    LogPrint("sensitive", "%s", logMessage);
 }
 
 bool AsyncRPCOperation_sweeptoaddress::main_impl()
 {
-    LogPrint("zrpcunsafe", "%s: Beginning asyncrpcoperation_sweeptoaddress.\n", getId());
+    LogPrintPrivate("zrpcunsafe", "%s: Beginning asyncrpcoperation_sweeptoaddress.\n", getId());
     auto consensusParams = Params().GetConsensus();
     auto nextActivationHeight = NextActivationHeight(targetHeight_, consensusParams);
     if (nextActivationHeight && targetHeight_ + SWEEP_EXPIRY_DELTA >= nextActivationHeight.value()) {
-        LogPrint("zrpcunsafe", "%s: Sweep txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
+        LogPrintPrivate("zrpcunsafe", "%s: Sweep txs would be created before a NU activation but may expire after. Skipping this round.\n", getId());
         setSweepResult(0, 0, std::vector<std::string>());
         return true;
     }
@@ -156,7 +159,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
         } else if (!fromRPC_ && fSweepMapUsed) {
             const vector<string>& v = mapMultiArgs["-sweepaddress"];
             if (v.size() != 1) {
-                LogPrint("zrpcunsafe", "%s: Exactly one sweep address must be specified.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Exactly one sweep address must be specified.\n", getId());
                 return false;
             }
             libzcash::PaymentAddress zAddress = DecodePaymentAddress(v[0]);
@@ -167,11 +170,11 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
                 ironwoodSweepAddress = *std::get_if<libzcash::IronwoodPaymentAddress>(&zAddress);
                 hasIronwoodTarget = true;
             } else {
-                LogPrint("zrpcunsafe", "%s: Invalid sweep address format.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Invalid sweep address format.\n", getId());
                 return false;
             }
         } else {
-            LogPrint("zrpcunsafe", "%s: No destination address specified for sweep operation.\n", getId());
+            LogPrintPrivate("zrpcunsafe", "%s: No destination address specified for sweep operation.\n", getId());
             return false;
         }
     }
@@ -294,7 +297,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
 
         while (cursor < work.saplingEntries.size()) {
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Stopping sweep inner loop (cancelled or shutdown).\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Stopping sweep inner loop (cancelled or shutdown).\n", getId());
                 break;
             }
 
@@ -325,7 +328,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->GetSaplingNoteMerklePaths(ops, saplingMerklePaths, anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Merkle Path not found for Sapling note. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Merkle Path not found for Sapling note. Stopping.\n", getId());
                     break;
                 }
             }
@@ -335,13 +338,13 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 builder.SetExpiryHeight(chainActive.Tip()->nHeight + SWEEP_EXPIRY_DELTA);
             }
-            LogPrint("zrpcunsafe", "%s: Creating Sapling sweep transaction with output amount=%s\n", getId(), FormatMoney(outputAmount));
+            LogPrintPrivate("zrpcunsafe", "%s: Creating Sapling sweep transaction with output amount=%s\n", getId(), FormatMoney(outputAmount));
 
             bool buildFailed = false;
             const auto& selectedSaplingOps = ops;
             for (size_t i = 0; i < notes.size(); i++) {
                 if (!builder.AddSaplingSpendRaw(selectedSaplingOps[i], work.addr, notes[i].value(), notes[i].rcm(), saplingMerklePaths[i], anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Sapling Spend failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Sapling Spend failed. Stopping.\n", getId());
                     buildFailed = true;
                     break;
                 }
@@ -352,7 +355,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
 
             builder.InitializeSapling(anchor);
             if (!builder.ConvertRawSaplingSpend(work.extsk)) {
-                LogPrint("zrpcunsafe", "%s: Converting Raw Sapling Spends failed. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Sapling Spends failed. Stopping.\n", getId());
                 break;
             }
 
@@ -360,49 +363,49 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
 
             if (hasSaplingTarget) {
                 if (!builder.AddSaplingOutputRaw(saplingSweepAddress, outputAmount)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
                     break;
                 }
                 if (!builder.ConvertRawSaplingOutput(work.extsk.expsk.ovk)) {
-                    LogPrint("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
                     break;
                 }
             } else if (hasIronwoodTarget) {
                 if (!builder.AddIronwoodOutputRaw(ironwoodSweepAddress, outputAmount, std::nullopt)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Ironwood Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Ironwood Output failed. Stopping.\n", getId());
                     break;
                 }
                 builder.InitializeIronwood(false, true, uint256());
                 if (!builder.ConvertRawIronwoodOutput(work.extsk.expsk.ovk)) {
-                    LogPrint("zrpcunsafe", "%s: Converting Raw Ironwood Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Ironwood Output failed. Stopping.\n", getId());
                     break;
                 }
             } else {
-                LogPrint("zrpcunsafe", "%s: No target address specified for Sapling sweep. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: No target address specified for Sapling sweep. Stopping.\n", getId());
                 break;
             }
 
             auto buildResult = builder.Build();
             if (!buildResult.IsTx()) {
-                LogPrint("zrpcunsafe", "%s: Failed to build sweep transaction. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to build sweep transaction. Stopping.\n", getId());
                 break;
             }
             auto tx = buildResult.GetTxOrThrow();
 
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
                 break;
             }
 
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->CommitAutomatedTx(tx)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to commit sweep transaction, stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to commit sweep transaction, stopping.\n", getId());
                     numCommitFailed++;
                     break;
                 }
             }
-            LogPrint("zrpcunsafe", "%s: Committed Sapling sweep transaction with txid=%s\n", getId(), tx.GetHash().ToString());
+            LogPrintPrivate("zrpcunsafe", "%s: Committed Sapling sweep transaction with txid=%s\n", getId(), tx.GetHash().ToString());
             numTxCreated++;
             amountSwept += outputAmount;
             sweepTxIds.push_back(tx.GetHash().ToString());
@@ -418,7 +421,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
 
         while (cursor < work.ironwoodEntries.size()) {
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Stopping Ironwood sweep inner loop (cancelled or shutdown).\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Stopping Ironwood sweep inner loop (cancelled or shutdown).\n", getId());
                 break;
             }
 
@@ -449,15 +452,15 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 builder.SetExpiryHeight(chainActive.Tip()->nHeight + SWEEP_EXPIRY_DELTA);
             }
-            LogPrint("zrpcunsafe", "%s: Creating Ironwood sweep transaction with %d notes, output amount=%s\n",
-                     getId(), (int)selectedIronwoodEntries.size(), FormatMoney(outputAmount));
+            LogPrintPrivate("zrpcunsafe", "%s: Creating Ironwood sweep transaction with %d notes, output amount=%s\n",
+                            getId(), (int)selectedIronwoodEntries.size(), FormatMoney(outputAmount));
 
             uint256 anchor;
             std::vector<libzcash::MerklePath> ironwoodMerklePaths;
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->GetIronwoodNoteMerklePaths(ops, ironwoodMerklePaths, anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Merkle Path not found for Ironwood note. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Merkle Path not found for Ironwood note. Stopping.\n", getId());
                     break;
                 }
             }
@@ -469,7 +472,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
                 if (!builder.AddIronwoodSpendRaw(entry.op, work.addr,
                                                 ironwoodNote.value(), ironwoodNote.rho(),
                                                 ironwoodNote.rseed(), ironwoodMerklePaths[i], anchor)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Ironwood Spend failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Ironwood Spend failed. Stopping.\n", getId());
                     buildFailed = true;
                     break;
                 }
@@ -481,7 +484,7 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
             builder.InitializeIronwood(true, true, anchor);
 
             if (!builder.ConvertRawIronwoodSpend(work.extsk)) {
-                LogPrint("zrpcunsafe", "%s: Converting Raw Ironwood Spends failed. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Ironwood Spends failed. Stopping.\n", getId());
                 break;
             }
 
@@ -489,68 +492,68 @@ bool AsyncRPCOperation_sweeptoaddress::main_impl()
 
             libzcash::IronwoodFullViewingKey fvk;
             if (!work.extsk.sk.DeriveFVK(&fvk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to get FVK from spending key. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to get FVK from spending key. Stopping.\n", getId());
                 break;
             }
             libzcash::IronwoodOutgoingViewingKey ovk;
             if (!fvk.DeriveOVK(&ovk)) {
-                LogPrint("zrpcunsafe", "%s: Failed to get OVK from FVK. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to get OVK from FVK. Stopping.\n", getId());
                 break;
             }
 
             if (hasIronwoodTarget) {
                 if (!builder.AddIronwoodOutputRaw(ironwoodSweepAddress, outputAmount, std::nullopt)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Ironwood Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Ironwood Output failed. Stopping.\n", getId());
                     break;
                 }
                 if (!builder.ConvertRawIronwoodOutput(ovk.ovk)) {
-                    LogPrint("zrpcunsafe", "%s: Converting Raw Ironwood Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Ironwood Output failed. Stopping.\n", getId());
                     break;
                 }
             } else if (hasSaplingTarget) {
                 if (!builder.AddSaplingOutputRaw(saplingSweepAddress, outputAmount, std::nullopt)) {
-                    LogPrint("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Adding Raw Sapling Output failed. Stopping.\n", getId());
                     break;
                 }
                 builder.InitializeSapling(uint256()); // Dummy anchor for cross-protocol output conversion
                 if (!builder.ConvertRawSaplingOutput(ovk.ovk)) {
-                    LogPrint("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Converting Raw Sapling Output failed. Stopping.\n", getId());
                     break;
                 }
             } else {
-                LogPrint("zrpcunsafe", "%s: No target address specified for Ironwood sweep. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: No target address specified for Ironwood sweep. Stopping.\n", getId());
                 break;
             }
 
             auto buildResult = builder.Build();
             if (!buildResult.IsTx()) {
-                LogPrint("zrpcunsafe", "%s: Failed to build Ironwood sweep transaction. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Failed to build Ironwood sweep transaction. Stopping.\n", getId());
                 break;
             }
             auto tx = buildResult.GetTxOrThrow();
 
             if (isCancelled() || ShutdownRequested()) {
-                LogPrint("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
+                LogPrintPrivate("zrpcunsafe", "%s: Canceled or shutdown. Stopping.\n", getId());
                 break;
             }
 
             {
                 LOCK2(cs_main, pwalletMain->cs_wallet);
                 if (!pwalletMain->CommitAutomatedTx(tx)) {
-                    LogPrint("zrpcunsafe", "%s: Failed to commit Ironwood sweep transaction, stopping.\n", getId());
+                    LogPrintPrivate("zrpcunsafe", "%s: Failed to commit Ironwood sweep transaction, stopping.\n", getId());
                     numCommitFailed++;
                     break;
                 }
             }
-            LogPrint("zrpcunsafe", "%s: Committed Ironwood sweep transaction with txid=%s\n",
-                     getId(), tx.GetHash().ToString());
+            LogPrintPrivate("zrpcunsafe", "%s: Committed Ironwood sweep transaction with txid=%s\n",
+                            getId(), tx.GetHash().ToString());
             numTxCreated++;
             amountSwept += outputAmount;
             sweepTxIds.push_back(tx.GetHash().ToString());
         }
     }
 
-    LogPrint("zrpcunsafe", "%s: Created %d transactions with total output amount=%s to single destination\n", getId(), numTxCreated, FormatMoney(amountSwept));
+    LogPrintPrivate("zrpcunsafe", "%s: Created %d transactions with total output amount=%s to single destination\n", getId(), numTxCreated, FormatMoney(amountSwept));
     setSweepResult(numTxCreated, amountSwept, sweepTxIds);
 
     if (numCommitFailed > 0) {

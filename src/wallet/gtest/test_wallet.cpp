@@ -90,6 +90,8 @@ TEST(WalletTests, SetupDatadirLocationRunAsFirstTest) {
     boost::filesystem::path pathTemp = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
     boost::filesystem::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    // A test that ran earlier may have left the cache on a folder it removed.
+    ClearDatadirCache();
 }
 
 
