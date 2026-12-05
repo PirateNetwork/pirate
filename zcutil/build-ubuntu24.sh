@@ -54,8 +54,9 @@ $0 [ --enable-lcov || --disable-tests ] [ --disable-mining ] [ --enable-debug ] 
   code. It must be passed after the test arguments, if present.
   If --enable-debug is passed, Pirate is built with debugging information. It
   must be passed after the previous arguments, if present.
-  If --enable-system-command is passed, -blocknotify/-alertnotify are allowed
-  to run their configured command. It must be passed after the previous
+  If --enable-system-command is passed, -walletnotify, -blocknotify and
+  -alertnotify can run their configured command. Without it, the node refuses
+  to start with any of them set. It must be passed after the previous
   arguments, if present.
 EOF
     exit 0
@@ -100,13 +101,14 @@ else
    VERBOSITY="--disable-silent-rules"
 fi
 
-# If --enable-system-command is the next argument, allow -blocknotify/
-# -alertnotify to actually run their configured command (see
-# util.cpp's runCommand(), gated behind this macro).
+# If --enable-system-command is the next argument, pass it on to configure,
+# which lets -walletnotify, -blocknotify and -alertnotify run their
+# configured command. Without it, the node refuses to start with any of
+# them set.
+SYSTEM_COMMAND_ARG=''
 if [ "x${1:-}" = 'x--enable-system-command' ]
 then
-    CXXFLAGS="${CXXFLAGS-} -DENABLE_SYSTEM_COMMAND"
-    export CXXFLAGS
+    SYSTEM_COMMAND_ARG='--enable-system-command'
     shift
 fi
 
@@ -114,6 +116,6 @@ HOST="$HOST" BUILD="$BUILD" "$MAKE" "$@" -C ./depends/ V=1 NO_QT=1
 
 ./autogen.sh
 
-CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" "$DEBUGGING_ARG" "$CONFIGURE_FLAGS" --with-gui=no
+CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure $SYSTEM_COMMAND_ARG "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" "$DEBUGGING_ARG" "$CONFIGURE_FLAGS" --with-gui=no
 
 "$MAKE" "$@" 

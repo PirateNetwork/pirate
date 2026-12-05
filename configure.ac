@@ -109,6 +109,12 @@ AC_ARG_ENABLE([mining],
   [enable_mining=$enableval],
   [enable_mining=yes])
 
+AC_ARG_ENABLE([system-command],
+  [AS_HELP_STRING([--enable-system-command],
+  [let -walletnotify, -blocknotify and -alertnotify run their command; without it the node refuses to start with any of them set (default is no)])],
+  [enable_system_command=$enableval],
+  [enable_system_command=no])
+
 AC_ARG_ENABLE(tests,
     AS_HELP_STRING([--enable-tests],[compile tests (default is yes)]),
     [use_tests=$enableval],
@@ -873,6 +879,22 @@ else
   AC_MSG_RESULT(no)
 fi
 
+dnl The notify commands are switched on through bitcoin-config.h, never through
+dnl compiler flags: make rebuilds every file that includes the header when the
+dnl setting changes, but ignores a changed flag and keeps the old objects.
+if echo " $CPPFLAGS $CXXFLAGS $CFLAGS $OBJCXXFLAGS " | $GREP -E -- '-D *ENABLE_SYSTEM_COMMAND(=| )' >/dev/null; then
+  AC_MSG_ERROR([Do not pass -DENABLE_SYSTEM_COMMAND in CPPFLAGS, CXXFLAGS, CFLAGS or OBJCXXFLAGS. Run the build script or configure with --enable-system-command instead.])
+fi
+AC_MSG_CHECKING([if notify commands should be enabled])
+if test x$enable_system_command = xyes; then
+  AC_MSG_RESULT(yes)
+  AC_DEFINE(ENABLE_SYSTEM_COMMAND, 1, [Define to 1 to let -walletnotify, -blocknotify and -alertnotify run their command])
+else
+  dnl Anything but "yes" leaves the commands off, so report it as "no".
+  enable_system_command=no
+  AC_MSG_RESULT(no)
+fi
+
 dnl enable mining
 AC_MSG_CHECKING([if mining should be enabled])
 if test x$enable_mining != xno; then
@@ -1075,6 +1097,7 @@ if test x$bitcoin_enable_qt != xno; then
     echo "    with qr     = $use_qr"
 fi
 echo "  with zmq      = $use_zmq"
+echo "  with system command = $enable_system_command"
 echo "  embedded onion routing = $use_embedded_onion_routing"
 echo "  with test     = $use_tests"
 echo "  debug enabled = $enable_debug"

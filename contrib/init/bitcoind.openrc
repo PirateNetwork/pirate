@@ -82,7 +82,9 @@ checkconfig()
 		eerror "bash -c 'tr -dc a-zA-Z0-9 < /dev/urandom | head -c32 && echo'"
 		eerror ""
 		eerror "It is also recommended that you also set alertnotify so you are "
-		eerror "notified of problems:"
+		eerror "notified of problems. This needs a build made with the "
+		eerror "--enable-system-command option; any other build will not "
+		eerror "start with alertnotify set:"
 		eerror ""
 		eerror "ie: alertnotify=echo %%s | mail -s \"Bitcoin Alert\"" \
 			"admin@foo.com"

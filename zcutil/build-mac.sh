@@ -44,8 +44,9 @@ $0 [ --enable-lcov || --disable-tests ] [ --disable-mining ] [ --disable-rust ] 
   If --disable-rust is passed, Pirate is configured to not build any Rust language
   assets. It must be passed after test/mining arguments, if present.
 
-  If --enable-system-command is passed, -blocknotify/-alertnotify are allowed
-  to run their configured command. It must be passed after the previous
+  If --enable-system-command is passed, -walletnotify, -blocknotify and
+  -alertnotify can run their configured command. Without it, the node refuses
+  to start with any of them set. It must be passed after the previous
   arguments, if present.
 EOF
     exit 0
@@ -82,13 +83,14 @@ then
     shift
 fi
 
-# If --enable-system-command is the next argument, allow -blocknotify/
-# -alertnotify to actually run their configured command (see
-# util.cpp's runCommand(), gated behind this macro).
-SYSTEM_COMMAND_CXXFLAGS=''
+# If --enable-system-command is the next argument, pass it on to configure,
+# which lets -walletnotify, -blocknotify and -alertnotify run their
+# configured command. Without it, the node refuses to start with any of
+# them set.
+SYSTEM_COMMAND_ARG=''
 if [ "x${1:-}" = 'x--enable-system-command' ]
 then
-    SYSTEM_COMMAND_CXXFLAGS='-DENABLE_SYSTEM_COMMAND'
+    SYSTEM_COMMAND_ARG='--enable-system-command'
     shift
 fi
 
@@ -119,5 +121,5 @@ cd ../..
 
 # Build the full node
 ./autogen.sh
-CONFIG_SITE="$PREFIX/share/config.site" ./configure "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" "$RUST_ARG" $CONFIGURE_FLAGS CXXFLAGS="-g $SYSTEM_COMMAND_CXXFLAGS"
+CONFIG_SITE="$PREFIX/share/config.site" ./configure $SYSTEM_COMMAND_ARG "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" "$RUST_ARG" $CONFIGURE_FLAGS CXXFLAGS="-g"
 "$MAKE" "$@" V=1

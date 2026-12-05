@@ -7,6 +7,10 @@
 // Unit tests for alert system
 //
 
+#if defined(HAVE_CONFIG_H)
+#include "config/bitcoin-config.h"
+#endif
+
 #include "alert.h"
 #include "chain.h"
 #include "chainparams.h"
@@ -320,9 +324,11 @@ TEST_F(TestAlerts, AlertNotify)
 
     std::vector<std::string> r = ReadLines( alertnotify_file);
 
-    // CAlert::Notify only actually runs the -alertnotify command when built with
-    // ENABLE_SYSTEM_COMMAND (off in this build, and not exposed by configure at
-    // all); otherwise it just logs and returns, so the file is never written.
+    // CAlert::Notify only runs the -alertnotify command in a build with
+    // ENABLE_SYSTEM_COMMAND (--enable-system-command, a build script and
+    // configure option); otherwise it does nothing, so the file is never
+    // written. Such a node refuses to start with -alertnotify set; this test
+    // sets it directly.
 #ifdef ENABLE_SYSTEM_COMMAND
     EXPECT_EQ(r.size(), 6u);
 

@@ -52,8 +52,9 @@ $0 [ --enable-lcov || --disable-tests ] [ --disable-mining ] [ --enable-system-c
   If --disable-tests is passed instead, the Pirate tests are not built.
   If --disable-mining is passed, Pirate is configured to not build any mining
   code. It must be passed after the test arguments, if present.
-  If --enable-system-command is passed, -blocknotify/-alertnotify are allowed
-  to run their configured command. It must be passed after the previous
+  If --enable-system-command is passed, -walletnotify, -blocknotify and
+  -alertnotify can run their configured command. Without it, the node refuses
+  to start with any of them set. It must be passed after the previous
   arguments, if present.
 
   This build always enables debugging information (--enable-debug), for use
@@ -87,13 +88,14 @@ then
     shift
 fi
 
-# If --enable-system-command is the next argument, allow -blocknotify/
-# -alertnotify to actually run their configured command (see
-# util.cpp's runCommand(), gated behind this macro).
-SYSTEM_COMMAND_CXXFLAGS=''
+# If --enable-system-command is the next argument, pass it on to configure,
+# which lets -walletnotify, -blocknotify and -alertnotify run their
+# configured command. Without it, the node refuses to start with any of
+# them set.
+SYSTEM_COMMAND_ARG=''
 if [ "x${1:-}" = 'x--enable-system-command' ]
 then
-    SYSTEM_COMMAND_CXXFLAGS='-DENABLE_SYSTEM_COMMAND'
+    SYSTEM_COMMAND_ARG='--enable-system-command'
     shift
 fi
 
@@ -107,7 +109,7 @@ DEBUG=1
 export DEBUG
 DEBUGGING_ARG='--enable-debug'
 
-./configure --prefix="${PREFIX}" --with-gui=qt5 --disable-bip70 --enable-tests=yes --enable-wallet=yes "$DEBUGGING_ARG" "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" $CONFIGURE_FLAGS CXXFLAGS="-g0 $SYSTEM_COMMAND_CXXFLAGS"
+./configure $SYSTEM_COMMAND_ARG --prefix="${PREFIX}" --with-gui=qt5 --disable-bip70 --enable-tests=yes --enable-wallet=yes "$DEBUGGING_ARG" "$HARDENING_ARG" "$LCOV_ARG" "$TEST_ARG" "$MINING_ARG" $CONFIGURE_FLAGS CXXFLAGS="-g0"
 # -Wunused -Wunreachable-code'
 
 nice -n 20 "$MAKE" "$@"

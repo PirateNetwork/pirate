@@ -17,8 +17,9 @@ $0 [ --enable-lcov ] [ --enable-debug ] [ --enable-system-command ] [ MAKEARGS..
   instrumentation, thus enabling "make cov" to work.
   If --enable-debug is passed, Pirate is built with debugging information. It
   must be passed after the previous arguments, if present.
-  If --enable-system-command is passed, -blocknotify/-alertnotify are allowed
-  to run their configured command. It must be passed after the previous
+  If --enable-system-command is passed, -walletnotify, -blocknotify and
+  -alertnotify can run their configured command. Without it, the node refuses
+  to start with any of them set. It must be passed after the previous
   arguments, if present.
 EOF
     exit 0
@@ -44,13 +45,14 @@ then
     shift
 fi
 
-# If --enable-system-command is the next argument, allow -blocknotify/
-# -alertnotify to actually run their configured command (see
-# util.cpp's runCommand(), gated behind this macro).
-SYSTEM_COMMAND_CXXFLAGS=''
+# If --enable-system-command is the next argument, pass it on to configure,
+# which lets -walletnotify, -blocknotify and -alertnotify run their
+# configured command. Without it, the node refuses to start with any of
+# them set.
+SYSTEM_COMMAND_ARG=''
 if [ "x${1:-}" = 'x--enable-system-command' ]
 then
-    SYSTEM_COMMAND_CXXFLAGS='-DENABLE_SYSTEM_COMMAND'
+    SYSTEM_COMMAND_ARG='--enable-system-command'
     shift
 fi
 
@@ -76,8 +78,8 @@ fi
 CONFIG_SITE="$PREFIX/share/config.site" \
 CXXFLAGS="-fwrapv -fno-strict-aliasing \
 -Wno-deprecated-declarations -Wno-deprecated-builtins -Wno-enum-constexpr-conversion \
--Wno-unknown-warning-option -Wno-error=attributes -g $SYSTEM_COMMAND_CXXFLAGS" \
-./configure --prefix="${PREFIX}" --disable-bip70 --with-gui=qt5 --enable-tests=no "$HARDENING_ARG" "$LCOV_ARG" "$DEBUGGING_ARG"
+-Wno-unknown-warning-option -Wno-error=attributes -g" \
+./configure $SYSTEM_COMMAND_ARG --prefix="${PREFIX}" --disable-bip70 --with-gui=qt5 --enable-tests=no "$HARDENING_ARG" "$LCOV_ARG" "$DEBUGGING_ARG"
 
 make "$@" NO_GTEST=0 STATIC=1
 

@@ -20,9 +20,10 @@ $0 [ --enable-lcov ] [ --enable-system-command ] [ MAKEARGS... ]
   source. MAKEARGS are applied to both dependencies and Pirate itself. If
   --enable-lcov is passed, Pirate is configured to add coverage
   instrumentation, thus enabling "make cov" to work.
-  If --enable-system-command is passed, -blocknotify/-alertnotify are
-  allowed to run their configured command. It must be passed after
-  --enable-lcov, if present.
+  If --enable-system-command is passed, -walletnotify, -blocknotify and
+  -alertnotify can run their configured command. Without it, the node refuses
+  to start with any of them set. It must be passed after --enable-lcov, if
+  present.
 EOF
     exit 0
 fi
@@ -40,13 +41,14 @@ then
     shift
 fi
 
-# If --enable-system-command is the next argument, allow -blocknotify/
-# -alertnotify to actually run their configured command (see
-# util.cpp's runCommand(), gated behind this macro).
-SYSTEM_COMMAND_CXXFLAGS=''
+# If --enable-system-command is the next argument, pass it on to configure,
+# which lets -walletnotify, -blocknotify and -alertnotify run their
+# configured command. Without it, the node refuses to start with any of
+# them set.
+SYSTEM_COMMAND_ARG=''
 if [ "x${1:-}" = 'x--enable-system-command' ]
 then
-    SYSTEM_COMMAND_CXXFLAGS='-DENABLE_SYSTEM_COMMAND'
+    SYSTEM_COMMAND_ARG='--enable-system-command'
     shift
 fi
 
@@ -58,7 +60,7 @@ ARTIFACTS_DIR="$(pwd)/artifacts"
 
 HOST="$HOST" BUILD="$BUILD" make "$@" -C ./depends/ V=1
 ./autogen.sh
-CONFIG_SITE="$(pwd)/depends/$HOST/share/config.site" ./configure --prefix="${PREFIX}" --host="$HOST" --build="$BUILD" --with-gui=qt5 --disable-bip70 --enable-tests=no --enable-online-rust=yes "$HARDENING_ARG" "$LCOV_ARG" CXXFLAGS="-fwrapv -fno-strict-aliasing -g $SYSTEM_COMMAND_CXXFLAGS"
+CONFIG_SITE="$(pwd)/depends/$HOST/share/config.site" ./configure $SYSTEM_COMMAND_ARG --prefix="${PREFIX}" --host="$HOST" --build="$BUILD" --with-gui=qt5 --disable-bip70 --enable-tests=no --enable-online-rust=yes "$HARDENING_ARG" "$LCOV_ARG" CXXFLAGS="-fwrapv -fno-strict-aliasing -g"
 
 make "$@" V=1
 

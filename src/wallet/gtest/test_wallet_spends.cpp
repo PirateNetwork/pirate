@@ -368,27 +368,13 @@ TEST_F(WalletSpendMetadataTest, AddingATransactionNamesItOnlyUnderSensitive)
         bool fSavedDebug = fDebug;
         bool fSavedConsole = fPrintToConsole;
         std::vector<std::string> vSavedDebug = mapMultiArgs["-debug"];
-        bool fHadWalletNotify = mapArgs.count("-walletnotify") > 0;
-        std::string strSavedWalletNotify = GetArg("-walletnotify", "");
         ~RestoreLogging()
         {
             fDebug = fSavedDebug;
             fPrintToConsole = fSavedConsole;
             mapMultiArgs["-debug"] = vSavedDebug;
-            if (fHadWalletNotify) {
-                mapArgs["-walletnotify"] = strSavedWalletNotify;
-            } else {
-                mapArgs.erase("-walletnotify");
-            }
         }
     } restoreLogging;
-
-#ifndef ENABLE_SYSTEM_COMMAND
-    // Without system commands, -walletnotify logs that it skipped the command
-    // only under sensitive: the line marks a wallet transaction, and the
-    // command line carries the txid.
-    mapArgs["-walletnotify"] = "notify %s";
-#endif
 
     // Each add runs on a fresh thread, since a thread reads -debug once.
     auto addAndCapture = [&](uint32_t nLockTime) {
@@ -414,14 +400,8 @@ TEST_F(WalletSpendMetadataTest, AddingATransactionNamesItOnlyUnderSensitive)
     mapMultiArgs["-debug"] = {"1"};
     auto blanket = addAndCapture(1);
     EXPECT_EQ(std::string::npos, blanket.second.find(blanket.first)) << blanket.second;
-#ifndef ENABLE_SYSTEM_COMMAND
-    EXPECT_EQ(std::string::npos, blanket.second.find("Wallet notification skipped")) << blanket.second;
-#endif
 
     mapMultiArgs["-debug"] = {"sensitive"};
     auto named = addAndCapture(2);
     EXPECT_NE(std::string::npos, named.second.find("AddToWallet " + named.first)) << named.second;
-#ifndef ENABLE_SYSTEM_COMMAND
-    EXPECT_NE(std::string::npos, named.second.find("Wallet notification skipped: notify " + named.first)) << named.second;
-#endif
 }

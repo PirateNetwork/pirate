@@ -36,6 +36,10 @@
  * support for privacy-preserving operations using zero-knowledge protocols.
  */
 
+#if defined(HAVE_CONFIG_H)
+#include "config/bitcoin-config.h"
+#endif
+
 #include "wallet/wallet.h"
 
 #include "asyncrpcqueue.h"
@@ -7276,6 +7280,19 @@ void CWallet::UpdateNullifierNoteMapForBlock(const CBlock *pblock) {
     }
 }
 
+#ifdef ENABLE_SYSTEM_COMMAND
+//! Runs a -walletnotify command. It holds a wallet transaction's txid, and a
+//! line per failure would time each of the wallet's, so failures are logged
+//! only under the sensitive debug category.
+static void RunWalletNotifyCommand(const std::string& strCommand)
+{
+    int nErr = ::system(strCommand.c_str());
+    if (nErr) {
+        LogPrint("sensitive", "-walletnotify error: system(%s) returned %d\n", strCommand, nErr);
+    }
+}
+#endif
+
 /**
  * @brief Add a transaction to the wallet
  * @param wtxIn The wallet transaction to add
@@ -7299,19 +7316,6 @@ void CWallet::UpdateNullifierNoteMapForBlock(const CBlock *pblock) {
  * This function is critical for maintaining wallet state consistency and
  * ensuring all transaction-related data structures remain synchronized.
  */
-#ifdef ENABLE_SYSTEM_COMMAND
-//! Runs a -walletnotify command. It holds a wallet transaction's txid, and a
-//! line per failure would time each of the wallet's, so failures are logged
-//! only under the sensitive debug category.
-static void RunWalletNotifyCommand(const std::string& strCommand)
-{
-    int nErr = ::system(strCommand.c_str());
-    if (nErr) {
-        LogPrint("sensitive", "-walletnotify error: system(%s) returned %d\n", strCommand, nErr);
-    }
-}
-#endif
-
 bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletDB* pwalletdb, int nHeight, bool fRescan)
 {
     uint256 hash = wtxIn.GetHash();
@@ -7406,22 +7410,16 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, CWalletD
             NotifyTransactionChanged(this, hash, fInsertedNew ? CT_NEW : CT_UPDATED);
             NotifyBalanceChanged();
         }
+#ifdef ENABLE_SYSTEM_COMMAND
         // notify an external script when a wallet transaction comes in or is updated
         std::string strCmd = GetArg("-walletnotify", "");
 
         if ( !strCmd.empty())
         {
             boost::replace_all(strCmd, "%s", wtxIn.GetHash().GetHex());
-#ifdef ENABLE_SYSTEM_COMMAND
             boost::thread t(RunWalletNotifyCommand, strCmd); // thread runs free
-#else
-            // Init says once that notifications are skipped. A line here would
-            // mark each of the wallet's transactions, and its command line
-            // names the transaction, so it goes under the sensitive debug
-            // category only.
-            LogPrint("sensitive", "Wallet notification skipped: %s\n", strCmd);
-#endif
         }
+#endif
 
     }
     return true;

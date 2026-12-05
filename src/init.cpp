@@ -87,6 +87,7 @@
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/bind/bind.hpp>
@@ -428,11 +429,19 @@ std::string HelpMessage(HelpMessageMode mode)
     // When adding new options to the categories, please keep and ensure alphabetical ordering.
     // Do not translate _(...) -help-debug options, many technical terms, and only a very small audience, so is unnecessary stress to translators
 
+    // A build without ENABLE_SYSTEM_COMMAND refuses to start with a notify
+    // option set to a command, so say so in that option's help.
+#ifdef ENABLE_SYSTEM_COMMAND
+    const std::string strNotifyBuildNote;
+#else
+    const std::string strNotifyBuildNote = ". " + _("This build cannot run external commands (rebuild with --enable-system-command, an option of the zcutil build scripts and of configure), so the node will not start with this option set.");
+#endif
+
     string strUsage = HelpMessageGroup(_("Options:"));
     strUsage += HelpMessageOpt("-?", _("This help message"));
     strUsage += HelpMessageOpt("-alerts", strprintf(_("Receive and display P2P network alerts (default: %u)"), DEFAULT_ALERTS));
-    strUsage += HelpMessageOpt("-alertnotify=<cmd>", _("Execute command when a relevant alert is received or we see a really long fork (%s in cmd is replaced by message)"));
-    strUsage += HelpMessageOpt("-blocknotify=<cmd>", _("Execute command when the best block changes (%s in cmd is replaced by block hash)"));
+    strUsage += HelpMessageOpt("-alertnotify=<cmd>", _("Execute command when a relevant alert is received or we see a really long fork (%s in cmd is replaced by message)") + strNotifyBuildNote);
+    strUsage += HelpMessageOpt("-blocknotify=<cmd>", _("Execute command when the best block changes (%s in cmd is replaced by block hash)") + strNotifyBuildNote);
     strUsage += HelpMessageOpt("-checkblocks=<n>", strprintf(_("How many blocks to check at startup (default: %u, 0 = all)"), 288));
     strUsage += HelpMessageOpt("-checklevel=<n>", strprintf(_("How thorough the block verification of -checkblocks is (0-4, default: %u)"), 3));
     strUsage += HelpMessageOpt("-clientname=<SomeName>", _("Full node client name, default 'Dabloon'"));
@@ -590,7 +599,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-unlockforreporting", _("Allow reporting of transactional and metadata on an encrypted wallet while locked.") + " " + strprintf(_("(default: %u)"), false));
     strUsage += HelpMessageOpt("-wallet=<file>", _("Specify wallet file (within data directory)") + " " + strprintf(_("(default: %s)"), "wallet.dat"));
     strUsage += HelpMessageOpt("-walletbroadcast", _("Make the wallet broadcast transactions") + " " + strprintf(_("(default: %u)"), true));
-    strUsage += HelpMessageOpt("-walletnotify=<cmd>", _("Execute command when a wallet transaction changes (%s in cmd is replaced by TxID)"));
+    strUsage += HelpMessageOpt("-walletnotify=<cmd>", _("Execute command when a wallet transaction changes (%s in cmd is replaced by TxID)") + strNotifyBuildNote);
     strUsage += HelpMessageOpt("-whitelistaddress=<Raddress>", _("Enable the wallet filter for notary nodes and add one Raddress to the whitelist of the wallet filter. If -whitelistaddress= is used, then the wallet filter is automatically activated. Several Raddresses can be defined using several -whitelistaddress= (similar to -addnode). The wallet filter will filter the utxo to only ones coming from my own Raddress (derived from pubkey) and each Raddress defined using -whitelistaddress= this option is mostly for Notary Nodes)."));
     strUsage += HelpMessageOpt("-zapwallettxes=1", _("Delete all wallet transactions and rescan the blockchain to rebuild them on startup"));
 #endif
@@ -727,6 +736,22 @@ std::string HelpMessage(HelpMessageMode mode)
     return strUsage;
 }
 
+std::vector<std::string> GetUnrunnableNotifyOptions()
+{
+    std::vector<std::string> vOptions;
+#ifndef ENABLE_SYSTEM_COMMAND
+    for (const char* pszOption : {"-walletnotify", "-blocknotify", "-alertnotify"}) {
+        // -no<option> stores "0", which turns the option off.
+        const std::string strCommand = GetArg(pszOption, "");
+        if (!strCommand.empty() && strCommand != "0") {
+            vOptions.push_back(pszOption);
+        }
+    }
+#endif
+    return vOptions;
+}
+
+#ifdef ENABLE_SYSTEM_COMMAND
 static void BlockNotifyCallback(bool initialSync, const CBlockIndex *pBlockIndex)
 {
     if (initialSync || !pBlockIndex)
@@ -735,13 +760,10 @@ static void BlockNotifyCallback(bool initialSync, const CBlockIndex *pBlockIndex
     std::string strCmd = GetArg("-blocknotify", "");
     if (!strCmd.empty()) {
         boost::replace_all(strCmd, "%s", pBlockIndex->GetBlockHash().GetHex());
-#ifdef ENABLE_SYSTEM_COMMAND
         boost::thread t(runCommand, strCmd); // thread runs free
-#else
-        LogPrintf("Block notification skipped: %s\nTo enable, rebuild with: ./configure CXXFLAGS=\"-DENABLE_SYSTEM_COMMAND\"\n", strCmd);
-#endif
     }
 }
+#endif
 
 
 struct CImportingNow
@@ -1221,6 +1243,14 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         } else if (mapArgs.count("-zmergetoaddress")) {
             return InitError(_("RPC method z_mergetoaddress requires -experimentalfeatures."));
         }
+    }
+
+    // A build without ENABLE_SYSTEM_COMMAND can't run a notify command, so
+    // refuse to start rather than run without the notifications asked for.
+    std::vector<std::string> vUnrunnableNotify = GetUnrunnableNotifyOptions();
+    if (!vUnrunnableNotify.empty()) {
+        return InitError(strprintf(_("This build cannot run external commands, so it cannot use %s. Remove them from the command line and configuration file, or rebuild with --enable-system-command (an option of the zcutil build scripts and of configure)."),
+                                   boost::algorithm::join(vUnrunnableNotify, ", ")));
     }
 
     // Set this early so that parameter interactions go to console
@@ -1919,11 +1949,6 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     if (!fDisableWallet) {
         LogPrintf("Using wallet %s\n", strWalletFile);
         uiInterface.InitMessage(_("Verifying wallet..."));
-#ifndef ENABLE_SYSTEM_COMMAND
-        if (!GetArg("-walletnotify", "").empty()) {
-            LogPrintf("Wallet notifications are skipped. To enable, rebuild with: ./configure CXXFLAGS=\"-DENABLE_SYSTEM_COMMAND\"\n");
-        }
-#endif
 
         std::string warningString;
         std::string errorString;
@@ -3059,8 +3084,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     }
     // ********************************************************* Step 10: import blocks
 
+#ifdef ENABLE_SYSTEM_COMMAND
     if (mapArgs.count("-blocknotify"))
         uiInterface.NotifyBlockTip.connect(BlockNotifyCallback);
+#endif
     if ( KOMODO_REWIND >= 0 )
     {
         uiInterface.InitMessage(_("Activating best chain..."));

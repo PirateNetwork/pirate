@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -22,6 +23,7 @@
 #define BITCOIN_INIT_H
 
 #include <string>
+#include <vector>
 
 #include "zcash/JoinSplit.hpp"
 
@@ -53,6 +55,14 @@ bool DeleteStateFiles();
  * @returns true on success
  */
 bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler);
+
+/**
+ * Returns the -walletnotify, -blocknotify and -alertnotify options that are
+ * set to a command this build cannot run. Without ENABLE_SYSTEM_COMMAND no
+ * command can run, so the node refuses to start with any of them set. An
+ * empty value or a -no<option> runs nothing and is allowed.
+ */
+std::vector<std::string> GetUnrunnableNotifyOptions();
 
 /** The help message mode determines what help message to show */
 enum HelpMessageMode {

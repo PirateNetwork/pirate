@@ -2,6 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include "config/bitcoin-config.h"
+#endif
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -152,9 +156,11 @@ TEST_F(DeprecationTest, AlertNotify) {
 
     std::vector<std::string> r = read_lines(temp);
 
-    // CAlert::Notify only actually runs the -alertnotify command when built with
-    // ENABLE_SYSTEM_COMMAND (off in this build, and not exposed by configure at
-    // all); otherwise it just logs and returns, so the file is never written.
+    // CAlert::Notify only runs the -alertnotify command in a build with
+    // ENABLE_SYSTEM_COMMAND (--enable-system-command, a build script and
+    // configure option); otherwise it does nothing, so the file is never
+    // written. Such a node refuses to start with -alertnotify set; this test
+    // sets it directly.
 #ifdef ENABLE_SYSTEM_COMMAND
     ASSERT_EQ(r.size(), 1u);
 
