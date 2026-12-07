@@ -1206,7 +1206,7 @@ void WalletModel::setLockedLater() {
     QTimer::singleShot(250, this, SLOT(setLockedLater()));
 }
 
-bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
+bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, QString *failReason)
 {
     if(locked)
     {
@@ -1219,17 +1219,26 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
         fLockRequested = false;
         relockTime = GetTime() + 300; //relock after 5 minutes
         QTimer::singleShot(250, this, SLOT(setLockedLater()));
-        return wallet->Unlock(passPhrase);
+        std::string strFailReason;
+        bool fUnlocked = wallet->Unlock(passPhrase, strFailReason);
+        if (failReason) {
+            *failReason = QString::fromStdString(strFailReason);
+        }
+        return fUnlocked;
     }
 }
 
-bool WalletModel::changePassphrase(const SecureString &oldPass, const SecureString &newPass)
+bool WalletModel::changePassphrase(const SecureString &oldPass, const SecureString &newPass, QString *failReason)
 {
     bool retval;
+    std::string strFailReason;
     {
         LOCK(wallet->cs_wallet);
         wallet->Lock(); // Make sure wallet is locked before attempting pass change
-        retval = wallet->ChangeWalletPassphrase(oldPass, newPass);
+        retval = wallet->ChangeWalletPassphrase(oldPass, newPass, strFailReason);
+    }
+    if (failReason) {
+        *failReason = QString::fromStdString(strFailReason);
     }
     return retval;
 }

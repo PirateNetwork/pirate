@@ -38,7 +38,6 @@
 using ::testing::StrictMock;
 
 static const std::string CLIENT_VERSION_STR = FormatVersion(CLIENT_VERSION);
-extern std::atomic<bool> fRequestShutdown;
 
 class MockUIInterface {
 public:
@@ -65,7 +64,7 @@ protected:
 
     virtual void TearDown() {
         messageBoxConnection.disconnect();
-        fRequestShutdown = false;
+        CancelShutdown();
         mapArgs.clear();
     }
 

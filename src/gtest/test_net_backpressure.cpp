@@ -167,25 +167,22 @@ protected:
         ASSERT_FALSE(peer->CanReceiveMessages());
     }
 
-    void SelectEvents(fd_set& recv, fd_set& send, fd_set& error)
+    void SelectEvents(fd_set& recv, fd_set& send)
     {
         FD_ZERO(&recv);
         FD_ZERO(&send);
-        FD_ZERO(&error);
         LOCK(peer->cs_hSocket);
-        peer->SetSocketSelectEvents(recv, send, error);
+        peer->SetSocketSelectEvents(recv, send);
     }
 
-    void Service(bool recvReady, bool sendReady, bool errorReady)
+    void Service(bool recvReady, bool sendReady)
     {
-        fd_set recv, send, error;
+        fd_set recv, send;
         FD_ZERO(&recv);
         FD_ZERO(&send);
-        FD_ZERO(&error);
         if (recvReady) FD_SET(peer->hSocket, &recv);
         if (sendReady) FD_SET(peer->hSocket, &send);
-        if (errorReady) FD_SET(peer->hSocket, &error);
-        ASSERT_EQ(0, manager.threadSocketHandler(peer.get(), recv, send, error));
+        ASSERT_EQ(0, manager.threadSocketHandler(peer.get(), recv, send));
     }
 
     void SendToPeer(const std::vector<char>& wire)
@@ -212,53 +209,41 @@ private:
     std::string oldReceiveBuffer;
 };
 
-TEST_F(NetBackpressureTest, ExceptionInterestFollowsReceiveBackpressure)
+TEST_F(NetBackpressureTest, ReadInterestFollowsReceiveBackpressure)
 {
-    fd_set recv, send, error;
-    SelectEvents(recv, send, error);
+    fd_set recv, send;
+    SelectEvents(recv, send);
     EXPECT_TRUE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_TRUE(FD_ISSET(peer->hSocket, &error));
     EXPECT_FALSE(FD_ISSET(peer->hSocket, &send));
 
     FillReceiveQueue();
-    SelectEvents(recv, send, error);
+    SelectEvents(recv, send);
     EXPECT_FALSE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_FALSE(FD_ISSET(peer->hSocket, &error));
 
     {
         LOCK(peer->cs_vRecvMsg);
         peer->vRecvMsg.clear();
     }
-    SelectEvents(recv, send, error);
+    SelectEvents(recv, send);
     EXPECT_TRUE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_TRUE(FD_ISSET(peer->hSocket, &error));
-}
-
-TEST_F(NetBackpressureTest, ExceptionOnlyEventCannotReadPastReceiveLimit)
-{
-    FillReceiveQueue();
-    const auto wire = WireMessage(8);
-    SendToPeer(wire);
-    Service(false, false, true);
-    EXPECT_EQ(0u, peer->nRecvBytes);
-    ASSERT_EQ(1u, peer->vRecvMsg.size());
-
-    // The unread bytes remain in the socket and are consumed after unpausing.
-    peer->vRecvMsg.clear();
-    Service(true, false, false);
-    EXPECT_EQ(wire.size(), peer->nRecvBytes);
-    ASSERT_EQ(1u, peer->vRecvMsg.size());
-    EXPECT_TRUE(peer->vRecvMsg.front().complete());
-    EXPECT_FALSE(peer->fDisconnect);
 }
 
 TEST_F(NetBackpressureTest, StaleReadReadinessCannotReadPastReceiveLimit)
 {
     FillReceiveQueue();
-    SendToPeer(WireMessage(8));
-    Service(true, false, false);
+    const auto wire = WireMessage(8);
+    SendToPeer(wire);
+    Service(true, false);
     EXPECT_EQ(0u, peer->nRecvBytes);
-    EXPECT_EQ(1u, peer->vRecvMsg.size());
+    ASSERT_EQ(1u, peer->vRecvMsg.size());
+    EXPECT_FALSE(peer->fDisconnect);
+
+    // The unread bytes remain in the socket and are consumed after unpausing.
+    peer->vRecvMsg.clear();
+    Service(true, false);
+    EXPECT_EQ(wire.size(), peer->nRecvBytes);
+    ASSERT_EQ(1u, peer->vRecvMsg.size());
+    EXPECT_TRUE(peer->vRecvMsg.front().complete());
     EXPECT_FALSE(peer->fDisconnect);
 }
 
@@ -270,12 +255,11 @@ TEST_F(NetBackpressureTest, ReceivePauseDoesNotBlockOutgoingWrites)
         peer->vSendMsg.emplace_back(2, 'x');
         peer->nSendSize = 2;
     }
-    fd_set recv, send, error;
-    SelectEvents(recv, send, error);
+    fd_set recv, send;
+    SelectEvents(recv, send);
     EXPECT_TRUE(FD_ISSET(peer->hSocket, &send));
     EXPECT_FALSE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_FALSE(FD_ISSET(peer->hSocket, &error));
-    Service(false, true, true);
+    Service(false, true);
     EXPECT_EQ(0u, peer->nSendSize);
     char received[2];
     WaitReadable(client.Get());
@@ -294,16 +278,36 @@ TEST_F(NetBackpressureTest, IncompleteMessageCanFinishAboveReceiveBudget)
         ASSERT_GT(peer->GetTotalRecvSize(), ReceiveFloodSize());
         ASSERT_FALSE(peer->vRecvMsg.front().complete());
     }
-    fd_set recv, send, error;
-    SelectEvents(recv, send, error);
+    fd_set recv, send;
+    SelectEvents(recv, send);
     EXPECT_TRUE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_TRUE(FD_ISSET(peer->hSocket, &error));
     SendToPeer(std::vector<char>(wire.begin() + split, wire.end()));
-    Service(true, false, false);
+    Service(true, false);
     ASSERT_TRUE(peer->vRecvMsg.front().complete());
-    SelectEvents(recv, send, error);
+    SelectEvents(recv, send);
     EXPECT_FALSE(FD_ISSET(peer->hSocket, &recv));
-    EXPECT_FALSE(FD_ISSET(peer->hSocket, &error));
+}
+
+TEST_F(NetBackpressureTest, UrgentByteDoesNotDisturbNormalTraffic)
+{
+    // The socket thread no longer waits for exceptional events, so a peer's
+    // TCP urgent byte is never read with MSG_OOB. It must stay out of the
+    // normal stream, leaving the peer's messages intact and the peer connected.
+    const char urgent = '!';
+    ASSERT_EQ(1, client.Send(&urgent, 1, MSG_OOB | MSG_NOSIGNAL));
+    fd_set exceptional;
+    FD_ZERO(&exceptional);
+    FD_SET(peer->hSocket, &exceptional);
+    timeval arrival{5, 0};
+    ASSERT_EQ(1, ::select(static_cast<int>(peer->hSocket) + 1, nullptr, nullptr, &exceptional, &arrival));
+
+    const auto wire = WireMessage(8);
+    SendToPeer(wire);
+    Service(true, false);
+    EXPECT_EQ(wire.size(), peer->nRecvBytes);
+    ASSERT_EQ(1u, peer->vRecvMsg.size());
+    EXPECT_TRUE(peer->vRecvMsg.front().complete());
+    EXPECT_FALSE(peer->fDisconnect);
 }
 
 TEST_F(NetBackpressureTest, TlsReceivePauseAndResumptionPreserveRecords)
@@ -316,17 +320,17 @@ TEST_F(NetBackpressureTest, TlsReceivePauseAndResumptionPreserveRecords)
     BIO* incoming = SSL_get_rbio(tls.server.get());
     const size_t pending = BIO_ctrl_pending(incoming);
     ASSERT_GT(pending, 0u);
-    Service(false, false, true);
+    Service(true, false);
     EXPECT_EQ(0u, peer->nRecvBytes);
     EXPECT_EQ(pending, BIO_ctrl_pending(incoming));
 
     peer->vRecvMsg.clear();
-    Service(true, false, false);
+    Service(true, false);
     EXPECT_EQ(wire.size(), peer->nRecvBytes);
     ASSERT_EQ(1u, peer->vRecvMsg.size());
     EXPECT_TRUE(peer->vRecvMsg.front().complete());
     // No more TLS data is available: SSL_ERROR_WANT_READ must remain retryable.
-    Service(true, false, false);
+    Service(true, false);
     EXPECT_EQ(wire.size(), peer->nRecvBytes);
     EXPECT_FALSE(peer->fDisconnect);
 }
@@ -344,12 +348,12 @@ TEST_F(NetBackpressureTest, TlsSplitRecordRemainsRetryable)
     const size_t split = encrypted.size() / 2;
     BIO* transport = SSL_get_wbio(tls.client.get());
     ASSERT_EQ(static_cast<int>(split), BIO_write(transport, encrypted.data(), split));
-    Service(true, false, false);
+    Service(true, false);
     EXPECT_EQ(0u, peer->nRecvBytes);
     EXPECT_FALSE(peer->fDisconnect);
     ASSERT_EQ(static_cast<int>(encrypted.size() - split),
         BIO_write(transport, encrypted.data() + split, encrypted.size() - split));
-    Service(true, false, false);
+    Service(true, false);
     EXPECT_EQ(wire.size(), peer->nRecvBytes);
     ASSERT_EQ(1u, peer->vRecvMsg.size());
     EXPECT_TRUE(peer->vRecvMsg.front().complete());

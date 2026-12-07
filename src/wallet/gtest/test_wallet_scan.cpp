@@ -27,6 +27,7 @@
 #include <vector>
 
 extern std::atomic<bool> fRequestShutdown;
+extern std::atomic<int> nShutdownReason;
 extern bool loadComplete;
 extern UniValue CallRPC(std::string args);
 
@@ -89,10 +90,11 @@ protected:
         previousMaxConnections = nMaxConnections;
         previousDeleteEnabled = fTxDeleteEnabled;
         previousShutdown = fRequestShutdown.load();
+        previousShutdownReason = nShutdownReason.load();
         previousLoadComplete = loadComplete;
         previousBuilding = fBuilingWitnessCache;
         previousBuilt = fInitWitnessesBuilt;
-        fRequestShutdown = false;
+        CancelShutdown();
         loadComplete = false;
         nMaxConnections = 1;
         fTxDeleteEnabled = false;
@@ -134,7 +136,7 @@ protected:
         progressConnection.disconnect();
         errorConnection.disconnect();
         progressHook = nullptr;
-        fRequestShutdown = false;
+        CancelShutdown();
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, previousOverwinter);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, previousSapling);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_IRONWOOD, previousIronwood);
@@ -145,6 +147,7 @@ protected:
         nMaxConnections = previousMaxConnections;
         fTxDeleteEnabled = previousDeleteEnabled;
         fRequestShutdown = previousShutdown;
+        nShutdownReason = previousShutdownReason;
         loadComplete = previousLoadComplete;
         fBuilingWitnessCache = previousBuilding;
         fInitWitnessesBuilt = previousBuilt;
@@ -252,6 +255,7 @@ private:
     int previousMaxConnections = 0;
     bool previousDeleteEnabled = false;
     bool previousShutdown = false;
+    int previousShutdownReason = SHUTDOWN_NONE;
     bool previousLoadComplete = false;
     bool previousBuilding = false;
     bool previousBuilt = false;
@@ -581,7 +585,7 @@ TEST_F(WalletScanTest, InterruptedChainTipRebuildKeepsThePreviousWalletPosition)
     EXPECT_EQ(4, wallet->chainHeight);
 
     progressHook = nullptr;
-    fRequestShutdown = false;
+    CancelShutdown();
     ScanTestWallet reopened(wallet->strWalletFile);
     bool firstRun;
     ASSERT_EQ(DB_LOAD_OK, reopened.LoadWallet(firstRun));
@@ -630,7 +634,7 @@ TEST_F(WalletScanTest, ShutdownDuringCompletedChainTipRecordsTheNewPosition)
     ASSERT_TRUE(wallet->FlushBestChain());
     EXPECT_EQ(connectedIndex->GetBlockHash(), SavedBestBlock());
 
-    fRequestShutdown = false;
+    CancelShutdown();
     ScanTestWallet reopened(wallet->strWalletFile);
     bool firstRun;
     ASSERT_EQ(DB_LOAD_OK, reopened.LoadWallet(firstRun));
@@ -675,7 +679,7 @@ TEST_F(WalletScanTest, ShutdownDuringIronwoodRebuildRecordsSaplingsPosition)
     // Restart the way startup does: rescan from the saved position without
     // resetting. Sapling is not ahead of it, so it keeps its tree, and Ironwood
     // rebuilds itself on the saved block.
-    fRequestShutdown = false;
+    CancelShutdown();
     ScanTestWallet reopened(wallet->strWalletFile);
     bool firstRun;
     ASSERT_EQ(DB_LOAD_OK, reopened.LoadWallet(firstRun));

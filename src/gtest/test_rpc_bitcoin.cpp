@@ -7,6 +7,7 @@
 #include "rpc/client.h"
 
 #include "consensus/upgrades.h"
+#include "init.h"
 #include "key.h"
 #include "key_io.h"
 #include "main.h"
@@ -21,6 +22,7 @@
 
 #include <univalue.h>
 
+#include <atomic>
 #include <string>
 #include <thread>
 #include <vector>
@@ -178,6 +180,59 @@ TEST_F(rpc_tests_bitcoin, TimerLoggedOnlyWithSensitive)
 
     const std::string strLogged = queueOnFreshThread({"rpc", "sensitive"});
     EXPECT_NE(std::string::npos, strLogged.find("queue run of timer lockwallet in 60 seconds (using null)\n")) << strLogged;
+}
+
+extern std::atomic<bool> fRequestShutdown;
+extern std::atomic<int> nShutdownReason;
+
+// While startup waits for the wallet passphrase, every method but openwallet
+// and stop is turned away as warming up, including one that doesn't exist.
+// The test binary never finishes warmup, so only openwallet and stop show the
+// gate letting a method through.
+TEST_F(rpc_tests_bitcoin, GateWhileWaitingForPassphrase)
+{
+    struct RestoreNeedsUnlocked {
+        ~RestoreNeedsUnlocked() { SetRPCNeedsUnlocked(false); }
+    } restoreNeedsUnlocked;
+    SetRPCNeedsUnlocked(true);
+
+    for (const std::string& strMethod : {std::string("nosuchmethod"), std::string("getinfo")}) {
+        try {
+            tableRPC.execute(strMethod, UniValue(UniValue::VARR));
+            ADD_FAILURE() << strMethod << " was not turned away";
+        } catch (const UniValue& objError) {
+            EXPECT_EQ(RPC_IN_WARMUP, find_value(objError, "code").get_int()) << strMethod;
+        }
+    }
+
+    // openwallet itself gets past the gate and fails only on its own checks,
+    // since the test wallet isn't encrypted.
+    try {
+        tableRPC.execute("openwallet", UniValue(UniValue::VARR));
+    } catch (const UniValue& objError) {
+        EXPECT_NE(RPC_IN_WARMUP, find_value(objError, "code").get_int());
+    }
+
+    // stop gets through and requests the shutdown that ends the wait, marked
+    // as the user's, so the interrupted startup exits successfully.
+    struct RestoreShutdown {
+        bool fSaved = fRequestShutdown;
+        int nSavedReason = nShutdownReason;
+        ~RestoreShutdown()
+        {
+            fRequestShutdown = fSaved;
+            nShutdownReason = nSavedReason;
+        }
+    } restoreShutdown;
+    CancelShutdown();
+    try {
+        tableRPC.execute("stop", UniValue(UniValue::VARR));
+    } catch (const UniValue& objError) {
+        ADD_FAILURE() << "stop was turned away: " << find_value(objError, "message").get_str();
+    }
+    EXPECT_TRUE(ShutdownRequested());
+    EXPECT_TRUE(UserRequestedShutdown());
+    EXPECT_TRUE(StartupEndedCleanly(false));
 }
 
 TEST_F(rpc_tests_bitcoin, rpc_rawparams)

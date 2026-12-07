@@ -756,8 +756,8 @@ bool TransactionBuilder::SendChangeTo(CTxDestination& changeAddr)
 bool TransactionBuilder::IsValidSize(int extraOutputs) const
 {
     // ZIP-225 component sizes
-    static constexpr size_t SAPLING_SPEND_SIZE           = 384;
-    static constexpr size_t SAPLING_OUTPUT_SIZE          = 948;
+    static constexpr size_t SAPLING_SPEND_SIZE           = SaplingV4Writer::SPEND_V4_SIZE;
+    static constexpr size_t SAPLING_OUTPUT_SIZE          = SaplingV4Writer::OUTPUT_V4_SIZE;
     static constexpr size_t SAPLING_BUNDLE_OVERHEAD      = 104;
     static constexpr size_t IRONWOOD_ACTION_SIZE          = 884;
     // Halo2 proof: verified exact at n=2,4,39,85: proof = 2720 + 2272*n

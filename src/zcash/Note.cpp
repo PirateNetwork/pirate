@@ -1,5 +1,6 @@
 // Copyright (c) 2016-2024 The Zcash developers
 // Copyright (c) 2018-2024 The Pirate developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -25,7 +26,16 @@
 #include "rust/bridge.h"
 #include "support/cleanse.h"
 
+#include <type_traits>
+
 using namespace libzcash;
+
+// Key and note bytes pass through CDataStream buffers below. A stream that has
+// been read to the end has already emptied itself, so cleansing it there scrubs
+// nothing; the stream's allocator zeroes the whole buffer when it is freed,
+// including any buffer left behind when the stream grows.
+static_assert(std::is_same<CDataStream::allocator_type, zero_after_free_allocator<char>>::value,
+              "Note.cpp relies on CDataStream zeroing its buffer when freed");
 
 //==============================================================================
 // Sprout Note Implementation
@@ -307,7 +317,6 @@ std::optional<SaplingNotePlaintext> SaplingNotePlaintext::AttemptDecryptSaplingO
     // Serialize ivk into transfer array
     ss << ivk;
     ss >> ivk_t;
-    memory_cleanse(ss.data(), ss.size());
 
     // Construct the plaintext from the decrypted data
     SaplingNotePlaintext ret;
@@ -340,7 +349,6 @@ std::optional<SaplingNotePlaintext> SaplingNotePlaintext::AttemptDecryptSaplingO
     ret.leadbyte = leadbyte_ret;
     rs >> ret.cmu_.value() >> ret.rcm_.value();
 
-    memory_cleanse(rs.data(), rs.size());
     memory_cleanse(ivk_t.data(), ivk_t.size());
     memory_cleanse(pk_d_ret.data(), pk_d_ret.size());
     memory_cleanse(rseed_ret.data(), rseed_ret.size());
@@ -410,7 +418,6 @@ std::optional<SaplingNotePlaintext> SaplingNotePlaintext::AttemptDecryptSaplingO
     // Serialize ovk into transfer array
     ss << ovk;
     ss >> ovk_t;
-    memory_cleanse(ss.data(), ss.size());
 
     // Construct the plaintext from the decrypted data
     SaplingNotePlaintext ret;
@@ -443,7 +450,6 @@ std::optional<SaplingNotePlaintext> SaplingNotePlaintext::AttemptDecryptSaplingO
     ret.leadbyte = leadbyte_ret;
     rs >> ret.cmu_.value() >> ret.rcm_.value();
 
-    memory_cleanse(rs.data(), rs.size());
     memory_cleanse(ovk_t.data(), ovk_t.size());
     memory_cleanse(pk_d_ret.data(), pk_d_ret.size());
     memory_cleanse(rseed_ret.data(), rseed_ret.size());
@@ -606,7 +612,6 @@ rust::Box<ironwood_bundle::PreparedIncomingViewingKey> IronwoodNotePlaintext::Pr
     stream >> bytes;
     auto prepared = ironwood_bundle::prepare_incoming_viewing_key(bytes);
     memory_cleanse(bytes.data(), bytes.size());
-    memory_cleanse(stream.data(), stream.size());
     return prepared;
 }
 

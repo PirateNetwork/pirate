@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2013 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -217,6 +218,9 @@ bool AppInit(int argc, char* argv[])
     } catch (...) {
         PrintExceptionContinue(NULL, "AppInit()");
     }
+    // Decided before the slow Shutdown(), so stopping the node while a failed
+    // startup cleans up doesn't turn the failure into a success.
+    const bool fEndedCleanly = StartupEndedCleanly(fRet);
     if (!fRet)
     {
         Interrupt(threadGroup);
@@ -228,7 +232,7 @@ bool AppInit(int argc, char* argv[])
     }
     Shutdown();
 
-    return fRet;
+    return fEndedCleanly;
 }
 
 int main(int argc, char* argv[])

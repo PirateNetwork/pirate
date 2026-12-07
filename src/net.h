@@ -922,7 +922,7 @@ public:
     }
 
     // Requires cs_hSocket. Add this peer's eligible socket events to select().
-    void SetSocketSelectEvents(fd_set& recv, fd_set& send, fd_set& error);
+    void SetSocketSelectEvents(fd_set& recv, fd_set& send);
 
     // requires LOCK(cs_vRecvMsg)
     bool ReceiveMsgBytes(const char *pch, unsigned int nBytes);

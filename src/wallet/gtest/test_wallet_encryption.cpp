@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "gtest/gtestutils.h"
+#include "init.h"
 #include "key.h"
 #include "key_io.h"
 #include "util.h"
@@ -1006,6 +1007,331 @@ TEST_F(WalletEncryptionTests, RecordsWrittenWhileLockedLoadAgain)
     EXPECT_EQ("shielded contact", reloaded.mapZAddressBook.at(libzcash::PaymentAddress(saplingAddress)).name);
     EXPECT_EQ(defaultKey.GetPubKey(), reloaded.vchDefaultKey);
     EXPECT_EQ(chain.saplingAccountCounter, reloaded.GetHDChain().saplingAccountCounter);
+}
+
+// Fails to save a master key record, as on a full disk.
+class MasterKeySaveFailingWallet : public CWallet
+{
+public:
+    explicit MasterKeySaveFailingWallet(const std::string& filename) : CWallet(filename) {}
+    bool fFailMasterKeySave = false;
+
+protected:
+    bool WriteMasterKeyRecord(unsigned int nID, const CMasterKey& kMasterKey) override
+    {
+        if (fFailMasterKeySave) {
+            return false;
+        }
+        return CWallet::WriteMasterKeyRecord(nID, kMasterKey);
+    }
+};
+
+// A changed passphrase is saved: once the wallet file is opened again, only
+// the new passphrase opens it.
+TEST_F(WalletEncryptionTests, ChangedPassphraseIsSaved)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const SecureString oldPassphrase = Passphrase("old passphrase");
+    const SecureString newPassphrase = Passphrase("new passphrase");
+    {
+        CWallet wallet("wallet_change_passphrase.dat");
+        CreateEncryptedWallet(wallet, oldPassphrase);
+        ASSERT_TRUE(wallet.Lock());
+        std::string strFailReason;
+        ASSERT_TRUE(wallet.ChangeWalletPassphrase(oldPassphrase, newPassphrase, strFailReason));
+        EXPECT_TRUE(strFailReason.empty());
+        EXPECT_TRUE(wallet.IsLocked());
+    }
+
+    CWallet wallet("wallet_change_passphrase.dat");
+    ASSERT_EQ(DB_LOAD_CRYPTED, wallet.InitalizeCryptedLoad());
+    wallet.SetDBCrypted();
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadCryptedSeedFromDB());
+    std::string strFailReason;
+    EXPECT_FALSE(wallet.OpenWallet(oldPassphrase, strFailReason));
+    EXPECT_TRUE(strFailReason.empty());
+    EXPECT_TRUE(wallet.OpenWallet(newPassphrase, strFailReason));
+}
+
+// When the new passphrase can't be saved, the change is refused with a reason
+// that isn't "wrong passphrase", and the old passphrase still opens the wallet,
+// both now and once the file is opened again.
+TEST_F(WalletEncryptionTests, PassphraseIsNotChangedWhenItCannotBeSaved)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const SecureString oldPassphrase = Passphrase("old passphrase");
+    const SecureString newPassphrase = Passphrase("new passphrase");
+    {
+        MasterKeySaveFailingWallet wallet("wallet_change_passphrase_fails.dat");
+        CreateEncryptedWallet(wallet, oldPassphrase);
+        ASSERT_TRUE(wallet.Lock());
+        wallet.fFailMasterKeySave = true;
+        std::string strFailReason;
+        EXPECT_FALSE(wallet.ChangeWalletPassphrase(oldPassphrase, newPassphrase, strFailReason));
+        EXPECT_FALSE(strFailReason.empty());
+        EXPECT_TRUE(wallet.IsLocked());
+
+        EXPECT_FALSE(wallet.Unlock(newPassphrase, strFailReason));
+        EXPECT_TRUE(strFailReason.empty());
+        EXPECT_TRUE(wallet.Unlock(oldPassphrase, strFailReason));
+
+        // A wallet that was unlocked stays unlocked.
+        EXPECT_FALSE(wallet.ChangeWalletPassphrase(oldPassphrase, newPassphrase, strFailReason));
+        EXPECT_FALSE(strFailReason.empty());
+        EXPECT_FALSE(wallet.IsLocked());
+    }
+
+    CWallet wallet("wallet_change_passphrase_fails.dat");
+    ASSERT_EQ(DB_LOAD_CRYPTED, wallet.InitalizeCryptedLoad());
+    wallet.SetDBCrypted();
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadCryptedSeedFromDB());
+    std::string strFailReason;
+    EXPECT_FALSE(wallet.OpenWallet(newPassphrase, strFailReason));
+    EXPECT_TRUE(strFailReason.empty());
+    EXPECT_TRUE(wallet.OpenWallet(oldPassphrase, strFailReason));
+}
+
+// A passphrase that can't be checked, because deriving the key failed, is not
+// reported as a wrong one.
+TEST_F(WalletEncryptionTests, KeyDerivationFailureIsNotAWrongPassphrase)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const SecureString passphrase = Passphrase("passphrase");
+    CWallet wallet("wallet_key_derivation_fails.dat");
+    CreateEncryptedWallet(wallet, passphrase);
+    ASSERT_TRUE(wallet.Lock());
+
+    std::string strFailReason;
+    EXPECT_FALSE(wallet.Unlock(Passphrase("wrong"), strFailReason));
+    EXPECT_TRUE(strFailReason.empty());
+
+    // A scrypt cost the derivation refuses, standing in for one that runs out
+    // of memory.
+    {
+        LOCK(wallet.cs_wallet);
+        ASSERT_EQ(1u, wallet.mapMasterKeys.size());
+        CMasterKey& kMasterKey = wallet.mapMasterKeys.begin()->second;
+        kMasterKey.nDerivationMethod = WALLET_DERIVATION_METHOD_SCRYPT;
+        kMasterKey.nDeriveIterations = 3;
+    }
+    EXPECT_FALSE(wallet.Unlock(passphrase, strFailReason));
+    EXPECT_FALSE(strFailReason.empty());
+    EXPECT_FALSE(wallet.OpenWallet(passphrase, strFailReason));
+    EXPECT_FALSE(strFailReason.empty());
+    EXPECT_FALSE(wallet.ChangeWalletPassphrase(passphrase, Passphrase("new passphrase"), strFailReason));
+    EXPECT_FALSE(strFailReason.empty());
+}
+
+// An encrypted wallet whose passphrase opens its master key, holding the given
+// seed record in place of a real one. The master key uses a single round of
+// the legacy derivation so each attempt is quick.
+static void MakeWalletWithSeedRecord(CWallet& wallet, const SecureString& passphrase,
+                                     const CKeyingMaterial& vMasterKey, const uint256& seedFp,
+                                     const std::vector<unsigned char>& vchSeedRecord)
+{
+    CMasterKey kMasterKey;
+    kMasterKey.vchSalt.assign(WALLET_CRYPTO_SALT_SIZE, 0x5a);
+    kMasterKey.nDerivationMethod = WALLET_DERIVATION_METHOD_SHA512;
+    kMasterKey.nDeriveIterations = 1;
+    CCrypter crypter;
+    ASSERT_TRUE(crypter.SetKeyFromPassphrase(passphrase, kMasterKey.vchSalt, kMasterKey.nDeriveIterations, kMasterKey.nDerivationMethod));
+    ASSERT_TRUE(crypter.Encrypt(vMasterKey, kMasterKey.vchCryptedKey));
+    wallet.SetDBCrypted();
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.mapMasterKeys[1] = kMasterKey;
+    }
+    ASSERT_TRUE(wallet.LoadCryptedHDSeed(seedFp, vchSeedRecord));
+}
+
+// Encrypts bytes under the master key, as the wallet encrypts its seed record.
+static std::vector<unsigned char> EncryptUnderMasterKey(const CKeyingMaterial& vMasterKey, const uint256& iv,
+                                                        const CKeyingMaterial& vchPlaintext)
+{
+    CCrypter crypter;
+    std::vector<unsigned char> vchCiphertext;
+    EXPECT_TRUE(crypter.SetKey(vMasterKey, std::vector<unsigned char>(iv.begin(), iv.end())));
+    EXPECT_TRUE(crypter.Encrypt(vchPlaintext, vchCiphertext));
+    return vchCiphertext;
+}
+
+// Seed records that a correct passphrase can't open: one that doesn't decrypt
+// under the master key, one that decrypts to too few bytes to read, and one
+// that reads but holds a seed that doesn't decrypt to its fingerprint.
+static std::vector<std::vector<unsigned char>> DamagedSeedRecords(const CKeyingMaterial& vMasterKey, const uint256& seedFp)
+{
+    std::vector<std::vector<unsigned char>> vRecords;
+    vRecords.push_back(std::vector<unsigned char>(64, 0x5a));
+    vRecords.push_back(EncryptUnderMasterKey(vMasterKey, seedFp, CKeyingMaterial(5, 0x01)));
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << uint256S("0x99") << std::vector<unsigned char>(48, 0x33);
+    vRecords.push_back(EncryptUnderMasterKey(vMasterKey, seedFp, CKeyingMaterial(ss.begin(), ss.end())));
+    return vRecords;
+}
+
+// A correct passphrase whose wallet seed can't be decrypted is reported as a
+// damaged wallet, not as a wrong passphrase, and a wrong passphrase is still
+// reported as wrong.
+TEST_F(WalletEncryptionTests, DamagedSeedIsNotAWrongPassphrase)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    const SecureString passphrase = Passphrase("passphrase");
+    const SecureString wrongPassphrase = Passphrase("wrong");
+    const CKeyingMaterial vMasterKey(WALLET_CRYPTO_KEY_SIZE, 0x42);
+    const uint256 seedFp = uint256S("0x1234");
+
+    const std::vector<std::vector<unsigned char>> vRecords = DamagedSeedRecords(vMasterKey, seedFp);
+    for (size_t i = 0; i < vRecords.size(); i++) {
+        SCOPED_TRACE(i);
+        CWallet wallet(strprintf("wallet_damaged_seed_%u.dat", i));
+        MakeWalletWithSeedRecord(wallet, passphrase, vMasterKey, seedFp, vRecords[i]);
+
+        std::string strFailReason;
+        EXPECT_FALSE(wallet.OpenWallet(wrongPassphrase, strFailReason));
+        EXPECT_TRUE(strFailReason.empty());
+        EXPECT_FALSE(wallet.OpenWallet(passphrase, strFailReason));
+        EXPECT_NE(std::string::npos, strFailReason.find("may be damaged"));
+
+        // Unlock and ChangeWalletPassphrase report the same way whenever the
+        // keys under a cleanly decrypted master key don't decrypt. Here the
+        // wallet was never opened, so they read the stored record as the seed.
+        EXPECT_FALSE(wallet.Unlock(wrongPassphrase, strFailReason));
+        EXPECT_TRUE(strFailReason.empty());
+        EXPECT_FALSE(wallet.Unlock(passphrase, strFailReason));
+        EXPECT_NE(std::string::npos, strFailReason.find("may be damaged"));
+
+        EXPECT_FALSE(wallet.ChangeWalletPassphrase(wrongPassphrase, Passphrase("new passphrase"), strFailReason));
+        EXPECT_TRUE(strFailReason.empty());
+        EXPECT_FALSE(wallet.ChangeWalletPassphrase(passphrase, Passphrase("new passphrase"), strFailReason));
+        EXPECT_NE(std::string::npos, strFailReason.find("may be damaged"));
+        EXPECT_TRUE(wallet.IsLocked());
+    }
+}
+
+// A wallet that is already open is reported as open, not as damaged or as a
+// wrong passphrase, and stays open and usable.
+TEST_F(WalletEncryptionTests, OpenWalletTwiceSaysItIsOpen)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    struct RestorePassphrase {
+        SecureString* pSaved = strOpeningWalletPassphrase;
+        ~RestorePassphrase()
+        {
+            if (strOpeningWalletPassphrase != pSaved) {
+                delete strOpeningWalletPassphrase;
+            }
+            strOpeningWalletPassphrase = pSaved;
+        }
+    } restorePassphrase;
+    const SecureString passphrase = Passphrase("passphrase");
+    {
+        CWallet wallet("wallet_open_twice.dat");
+        CreateEncryptedWallet(wallet, passphrase);
+    }
+
+    CWallet wallet("wallet_open_twice.dat");
+    ASSERT_EQ(DB_LOAD_CRYPTED, wallet.InitalizeCryptedLoad());
+    wallet.SetDBCrypted();
+    ASSERT_EQ(DB_LOAD_OK, wallet.LoadCryptedSeedFromDB());
+    std::string strFailReason;
+    ASSERT_TRUE(wallet.OpenWallet(passphrase, strFailReason));
+    ASSERT_TRUE(wallet.Lock());
+
+    for (const SecureString& attempt : {passphrase, Passphrase("wrong")}) {
+        EXPECT_FALSE(wallet.OpenWallet(attempt, strFailReason));
+        EXPECT_NE(std::string::npos, strFailReason.find("already open"));
+    }
+    EXPECT_TRUE(wallet.Unlock(passphrase, strFailReason));
+    HDSeed seed;
+    EXPECT_TRUE(wallet.GetHDSeed(seed));
+}
+
+// Startup sometimes has to load an encrypted wallet a second time and open it
+// again with the passphrase that opened it first. That passphrase is freed
+// either way, and a failure stops startup with its cause instead of being
+// ignored.
+TEST_F(WalletEncryptionTests, ReloadedWalletIsReopenedOrStartupStops)
+{
+    SelectParams(CBaseChainParams::TESTNET);
+    const boost::filesystem::path dir = MakeTempDataDir();
+    ScopedWorkingDirectory workingDirectory(dir);
+    ASSERT_TRUE(workingDirectory.ok);
+    struct RestorePassphrase {
+        SecureString* pSaved = strOpeningWalletPassphrase;
+        ~RestorePassphrase() { strOpeningWalletPassphrase = pSaved; }
+    } restorePassphrase;
+    const SecureString passphrase = Passphrase("passphrase");
+    {
+        CWallet wallet("wallet_reopen.dat");
+        CreateEncryptedWallet(wallet, passphrase);
+    }
+    auto loadAgain = [](CWallet& wallet) {
+        ASSERT_EQ(DB_LOAD_CRYPTED, wallet.InitalizeCryptedLoad());
+        wallet.SetDBCrypted();
+        ASSERT_EQ(DB_LOAD_OK, wallet.LoadCryptedSeedFromDB());
+    };
+    std::string strError;
+
+    {
+        CWallet wallet("wallet_reopen.dat");
+        loadAgain(wallet);
+        strOpeningWalletPassphrase = new SecureString(passphrase);
+        EXPECT_TRUE(ReopenReloadedWallet(&wallet, strError));
+        EXPECT_TRUE(strError.empty());
+        EXPECT_FALSE(wallet.IsLocked());
+        HDSeed seed;
+        EXPECT_TRUE(wallet.GetHDSeed(seed));
+        EXPECT_EQ(nullptr, strOpeningWalletPassphrase);
+    }
+
+    {
+        CWallet wallet("wallet_reopen.dat");
+        loadAgain(wallet);
+        strOpeningWalletPassphrase = new SecureString(Passphrase("not this one"));
+        EXPECT_FALSE(ReopenReloadedWallet(&wallet, strError));
+        EXPECT_NE(std::string::npos, strError.find("no longer does"));
+        EXPECT_NE(std::string::npos, strError.find("-rescan"));
+        EXPECT_TRUE(wallet.IsLocked());
+        EXPECT_EQ(nullptr, strOpeningWalletPassphrase);
+    }
+
+    {
+        CWallet wallet("wallet_reopen.dat");
+        loadAgain(wallet);
+        strOpeningWalletPassphrase = nullptr;
+        EXPECT_FALSE(ReopenReloadedWallet(&wallet, strError));
+        EXPECT_NE(std::string::npos, strError.find("was not kept"));
+        EXPECT_TRUE(wallet.IsLocked());
+    }
+
+    // A damaged seed is named as the cause, not reported as "HD seed not found"
+    // or as a passphrase that no longer opens the wallet.
+    {
+        const CKeyingMaterial vMasterKey(WALLET_CRYPTO_KEY_SIZE, 0x42);
+        const uint256 seedFp = uint256S("0x1234");
+        CWallet wallet("wallet_reopen_damaged.dat");
+        MakeWalletWithSeedRecord(wallet, passphrase, vMasterKey, seedFp, DamagedSeedRecords(vMasterKey, seedFp)[0]);
+        strOpeningWalletPassphrase = new SecureString(passphrase);
+        EXPECT_FALSE(ReopenReloadedWallet(&wallet, strError));
+        EXPECT_NE(std::string::npos, strError.find("may be damaged"));
+        EXPECT_EQ(std::string::npos, strError.find("no longer does"));
+        EXPECT_EQ(nullptr, strOpeningWalletPassphrase);
+    }
 }
 
 // Fails encryption partway through: a script that cannot be stored, or a

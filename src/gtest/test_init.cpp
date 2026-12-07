@@ -10,10 +10,12 @@
 
 #include "init.h"
 #include "net.h"
+#include "ui_interface.h"
 #include "util.h"
 #include "wallet/wallet.h"
 
 #include <cctype>
+#include <csignal>
 #include <map>
 #include <string>
 #include <vector>
@@ -31,7 +33,9 @@
 
 extern bool loadComplete;
 extern std::atomic<bool> fRequestShutdown;
+extern std::atomic<int> nShutdownReason;
 extern CWallet* pwalletMain;
+void HandleSIGTERM(int);
 
 TEST(init_tests, StartShutdownDoesNotCrashWithWalletDisabled)
 {
@@ -39,11 +43,12 @@ TEST(init_tests, StartShutdownDoesNotCrashWithWalletDisabled)
     int savedMaxConnections = nMaxConnections;
     CWallet* savedWallet = pwalletMain;
     bool savedShutdown = fRequestShutdown;
+    int savedShutdownReason = nShutdownReason;
 
     loadComplete = true;
     nMaxConnections = 8;
     pwalletMain = nullptr;
-    fRequestShutdown = false;
+    CancelShutdown();
 
     EXPECT_NO_THROW(StartShutdown());
     EXPECT_TRUE(fRequestShutdown.load());
@@ -52,6 +57,66 @@ TEST(init_tests, StartShutdownDoesNotCrashWithWalletDisabled)
     nMaxConnections = savedMaxConnections;
     pwalletMain = savedWallet;
     fRequestShutdown = savedShutdown;
+    nShutdownReason = savedShutdownReason;
+}
+
+// A startup interrupted by a shutdown the user asked for, through stop or
+// SIGTERM, exits successfully. One requested on a failure still exits with
+// a failure, even when the user's request follows it, as when the GUI closes
+// its splash screen once a failure has started the shutdown.
+TEST(init_tests, UserShutdownEndsStartupCleanly)
+{
+    struct RestoreShutdown {
+        bool fSaved = fRequestShutdown;
+        int nSavedReason = nShutdownReason;
+        ~RestoreShutdown()
+        {
+            fRequestShutdown = fSaved;
+            nShutdownReason = nSavedReason;
+        }
+    } restoreShutdown;
+    CancelShutdown();
+
+    EXPECT_FALSE(ShutdownRequested());
+    EXPECT_TRUE(StartupEndedCleanly(true));
+    EXPECT_FALSE(StartupEndedCleanly(false));
+
+    StartShutdown();
+    EXPECT_TRUE(ShutdownRequested());
+    EXPECT_FALSE(UserRequestedShutdown());
+    EXPECT_FALSE(StartupEndedCleanly(false));
+
+    StartUserShutdown();
+    EXPECT_FALSE(UserRequestedShutdown());
+    EXPECT_FALSE(StartupEndedCleanly(false));
+    HandleSIGTERM(SIGTERM);
+    EXPECT_FALSE(UserRequestedShutdown());
+    EXPECT_FALSE(StartupEndedCleanly(false));
+
+    CancelShutdown();
+    EXPECT_FALSE(ShutdownRequested());
+    EXPECT_FALSE(UserRequestedShutdown());
+
+    StartUserShutdown();
+    EXPECT_TRUE(ShutdownRequested());
+    EXPECT_TRUE(UserRequestedShutdown());
+    StartShutdown();
+    EXPECT_TRUE(UserRequestedShutdown());
+    EXPECT_TRUE(StartupEndedCleanly(false));
+
+    CancelShutdown();
+    HandleSIGTERM(SIGTERM);
+    EXPECT_TRUE(ShutdownRequested());
+    EXPECT_TRUE(UserRequestedShutdown());
+    EXPECT_TRUE(StartupEndedCleanly(false));
+}
+
+// The failed-bootstrap dialog says OK continues and syncs from the network,
+// so only Cancel, also the answer when the dialog is dismissed, stops the node.
+TEST(init_tests, BootstrapFailureOkContinues)
+{
+    EXPECT_FALSE(BootstrapFailureAnswerStops(CClientUIInterface::BTN_OK));
+    EXPECT_TRUE(BootstrapFailureAnswerStops(CClientUIInterface::BTN_CANCEL));
 }
 
 // A build without ENABLE_SYSTEM_COMMAND can't run a notify command, so init

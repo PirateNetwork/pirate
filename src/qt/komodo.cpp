@@ -536,7 +536,11 @@ void KomodoApplication::requestShutdown()
     delete clientModel;
     clientModel = 0;
 
-    StartShutdown();
+    // Reached from a quit in the GUI, after something else already requested
+    // the shutdown (that request then decides who asked), or after a failed
+    // startup that requested none. There the exit code is already decided,
+    // and the request is still needed for the core thread to finish.
+    StartUserShutdown();
 
     // Request shutdown from core thread
     Q_EMIT requestedShutdown();
@@ -546,7 +550,7 @@ void KomodoApplication::initializeResult(bool success)
 {
     qDebug() << __func__ << ": Initialization result: " << success;
     // Set exit result.
-    returnValue = success ? EXIT_SUCCESS : EXIT_FAILURE;
+    returnValue = StartupEndedCleanly(success) ? EXIT_SUCCESS : EXIT_FAILURE;
     if(success)
     {
         // Log this only after AppInitMain finishes, as then logging setup is guaranteed complete

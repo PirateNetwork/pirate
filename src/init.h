@@ -40,6 +40,24 @@ extern ZCJoinSplit* pzcashParams;
 
 void StartShutdown();
 bool ShutdownRequested();
+/** Who asked for the shutdown. The first request decides it. */
+enum ShutdownReason {
+    SHUTDOWN_NONE = 0,
+    SHUTDOWN_USER = 1,  //!< stop, SIGTERM or SIGINT, quitting the GUI, -stopafterblockimport
+    SHUTDOWN_OTHER = 2, //!< anything else, mostly failures
+};
+/** Requests a shutdown the user asked for. StartShutdown() requests any other. */
+void StartUserShutdown();
+/** Withdraws a shutdown request, so startup can carry on. */
+void CancelShutdown();
+/** Whether the user asked for the shutdown before anything else did. */
+bool UserRequestedShutdown();
+/** Whether the process exits successfully, given whether startup succeeded.
+ *  Startup that ends because the user asked to stop counts as success. */
+bool StartupEndedCleanly(bool fInitSucceeded);
+/** Whether the answer to the failed-bootstrap dialog stops the node, given
+ *  the button pressed. */
+bool BootstrapFailureAnswerStops(int nButton);
 /** Interrupt threads */
 void Interrupt(boost::thread_group& threadGroup);
 void Shutdown();
@@ -63,6 +81,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler);
  * empty value or a -no<option> runs nothing and is allowed.
  */
 std::vector<std::string> GetUnrunnableNotifyOptions();
+
+/**
+ * Opens an encrypted wallet that startup had to load a second time, using the
+ * passphrase that opened it the first time, and frees that passphrase. Returns
+ * false with strError set, naming the cause, when the wallet can't be opened.
+ */
+bool ReopenReloadedWallet(CWallet* pwallet, std::string& strError);
 
 /** The help message mode determines what help message to show */
 enum HelpMessageMode {

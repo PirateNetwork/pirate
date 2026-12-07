@@ -1,4 +1,5 @@
 // Copyright (c) 2020-2023 The Zcash developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -46,6 +47,22 @@ use crate::{
 };
 
 const SAPLING_TREE_DEPTH: usize = 32;
+
+// SaplingV4Writer (src/primitives/sapling.h) counts a v4 bundle's size without
+// serializing it, from these per-record totals. Fail the build if the
+// serializer's field sizes stop adding up to them, e.g. after a change to the
+// note ciphertext or proof size, rather than let the counted size drift from
+// the bytes written.
+const SAPLING_V4_SPEND_SIZE: usize = 384;
+const SAPLING_V4_OUTPUT_SIZE: usize = 948;
+const _: () = assert!(32 + 32 + 32 + 32 + GROTH_PROOF_SIZE + 64 == SAPLING_V4_SPEND_SIZE);
+const _: () = assert!(
+    32 + 32 + 32
+        + zcash_note_encryption::ENC_CIPHERTEXT_SIZE
+        + zcash_note_encryption::OUT_CIPHERTEXT_SIZE
+        + GROTH_PROOF_SIZE
+        == SAPLING_V4_OUTPUT_SIZE
+);
 
 pub(crate) struct Spend(SaplingSpendDescription<SaplingAuthorized>);
 

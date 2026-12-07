@@ -199,16 +199,15 @@ void AskPassphraseDialog::accept()
         }
         } break;
     case Unlock:
-        if(!model->setWalletLocked(false, oldpass))
-        {
+    {
+        QString failReason;
+        if (!model->setWalletLocked(false, oldpass, &failReason)) {
             QMessageBox::critical(this, tr("Wallet unlock failed"),
-                                  tr("The passphrase entered for the wallet decryption was incorrect."));
-        }
-        else
-        {
+                                  failReason.isEmpty() ? tr("The passphrase entered for the wallet decryption was incorrect.") : failReason);
+        } else {
             QDialog::accept(); // Success
         }
-        break;
+        } break;
     case Decrypt:
         if(!model->setWalletEncrypted(false, oldpass))
         {
@@ -223,16 +222,14 @@ void AskPassphraseDialog::accept()
     case ChangePass:
         if(newpass1 == newpass2)
         {
-            if(model->changePassphrase(oldpass, newpass1))
-            {
+            QString failReason;
+            if (model->changePassphrase(oldpass, newpass1, &failReason)) {
                 QMessageBox::information(this, tr("Wallet encrypted"),
                                      tr("Wallet passphrase was successfully changed."));
                 QDialog::accept(); // Success
-            }
-            else
-            {
+            } else {
                 QMessageBox::critical(this, tr("Wallet encryption failed"),
-                                     tr("The passphrase entered for the wallet decryption was incorrect."));
+                                     failReason.isEmpty() ? tr("The passphrase entered for the wallet decryption was incorrect.") : failReason);
             }
         }
         else

@@ -2412,8 +2412,13 @@ UniValue openwallet(const UniValue& params, bool fHelp, const CPubKey& mypk)
 
     if (strWalletPass.length() > 0)
     {
-        if (!pwalletMain->OpenWallet(strWalletPass))
+        std::string strFailReason;
+        if (!pwalletMain->OpenWallet(strWalletPass, strFailReason)) {
+            if (!strFailReason.empty()) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Error: " + strFailReason);
+            }
             throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
+        }
     }
     else
         throw runtime_error(
@@ -2479,8 +2484,13 @@ UniValue walletpassphrase(const UniValue& params, bool fHelp, const CPubKey& myp
         if (!pwalletMain->IsCrypted())
             throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an unencrypted wallet, but walletpassphrase was called.");
 
-        if (!pwalletMain->Unlock(strWalletPass))
+        std::string strFailReason;
+        if (!pwalletMain->Unlock(strWalletPass, strFailReason)) {
+            if (!strFailReason.empty()) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Error: " + strFailReason);
+            }
             throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
+        }
 
         // No need to check return values, because the wallet was unlocked above
         pwalletMain->UpdateNullifierNoteMap();
@@ -2536,8 +2546,13 @@ UniValue walletpassphrasechange(const UniValue& params, bool fHelp, const CPubKe
             "walletpassphrasechange <oldpassphrase> <newpassphrase>\n"
             "Changes the wallet passphrase from <oldpassphrase> to <newpassphrase>.");
 
-    if (!pwalletMain->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass))
+    std::string strFailReason;
+    if (!pwalletMain->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass, strFailReason)) {
+        if (!strFailReason.empty()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Error: " + strFailReason);
+        }
         throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
+    }
 
     return NullUniValue;
 }
@@ -7287,8 +7302,8 @@ UniValue consolidateaddress(const UniValue& params, bool fHelp, const CPubKey& m
 #define MERGE_TO_ADDRESS_DEFAULT_IRONWOOD_LIMIT 90
 
 #define JOINSPLIT_SIZE GetSerializeSize(JSDescription(), SER_NETWORK, PROTOCOL_VERSION)
-#define OUTPUTDESCRIPTION_SIZE 948
-#define SPENDDESCRIPTION_SIZE 384
+#define OUTPUTDESCRIPTION_SIZE (SaplingV4Writer::OUTPUT_V4_SIZE)
+#define SPENDDESCRIPTION_SIZE (SaplingV4Writer::SPEND_V4_SIZE)
 #define IRONWOOD_ACTIONSIZE 852
 
 /**

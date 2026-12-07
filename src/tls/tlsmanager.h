@@ -43,7 +43,7 @@ public:
 
      bool prepareCredentials();
      SSL* accept(SOCKET hSocket, const CAddress& addr, unsigned long& err_code);
-     int threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fdsetSend, fd_set& fdsetError);
+     int threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fdsetSend);
      bool initialize();
 };
 }

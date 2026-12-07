@@ -3001,6 +3001,27 @@ bool CWallet::LoadIronwoodWatchOnly(const libzcash::IronwoodExtendedFullViewingK
  * These functions handle the cryptographic operations needed to protect private keys.
  */
 
+//! Why a passphrase could not be checked at all. Deriving the key fails only
+//! for reasons unrelated to the passphrase, so it must not be reported as wrong.
+static std::string KeyDerivationFailure()
+{
+    return _("Unable to derive the wallet key from the passphrase, so the passphrase was not checked. The system may be low on memory, or the wallet's key record may be damaged; see debug.log.");
+}
+
+//! Why a correct passphrase still could not open the wallet. A wrong passphrase
+//! decrypts the master key to its exact size only by a 2^-128 chance, so a
+//! master key that decrypts cleanly while the seed or keys under it do not
+//! means the wallet is damaged, not that the passphrase is wrong.
+static bool MasterKeyDecryptedCleanly(const CKeyingMaterial& vMasterKey)
+{
+    return vMasterKey.size() == WALLET_CRYPTO_KEY_SIZE;
+}
+
+static std::string DamagedWalletFailure()
+{
+    return _("The passphrase is correct, but the wallet's seed or keys could not be decrypted with it. The wallet file may be damaged; restore it from a backup or from its recovery phrase. See debug.log.");
+}
+
 /**
  * @brief Open (unlock) an encrypted wallet using the provided passphrase
  * @param strWalletPassphrase The wallet encryption passphrase
@@ -3013,22 +3034,47 @@ bool CWallet::LoadIronwoodWatchOnly(const libzcash::IronwoodExtendedFullViewingK
  */
 bool CWallet::OpenWallet(const SecureString& strWalletPassphrase)
 {
+    std::string strFailReason;
+    return OpenWallet(strWalletPassphrase, strFailReason);
+}
+
+bool CWallet::OpenWallet(const SecureString& strWalletPassphrase, std::string& strFailReason)
+{
+    strFailReason.clear();
     CCrypter crypter;
     CKeyingMaterial vMasterKey;
+    bool fMasterKeyDecrypted = false;
 
     {
         LOCK(cs_wallet);
+        // Opening holds the seed in memory in a different form from the one
+        // on disk, so an open wallet can't be opened again; its seed would no
+        // longer read as a stored seed record.
+        if (IsCrypted() && !IsWalletDataLocked()) {
+            strFailReason = _("The wallet is already open. Unlock it instead of opening it again.");
+            return false;
+        }
         BOOST_FOREACH(const MasterKeyMap::value_type& pMasterKey, mapMasterKeys)
         {
-            if(!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
+            if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod)) {
+                LogPrintf("OpenWallet: key derivation failed (method %u)\n", pMasterKey.second.nDerivationMethod);
+                strFailReason = KeyDerivationFailure();
                 return false;
+            }
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
                 continue; // try another master key
+            if (MasterKeyDecryptedCleanly(vMasterKey)) {
+                fMasterKeyDecrypted = true;
+            }
             if (CCryptoKeyStore::OpenWallet(vMasterKey)) {
                 strOpeningWalletPassphrase = new SecureString(strWalletPassphrase);
                 return true;
             }
         }
+    }
+    if (fMasterKeyDecrypted) {
+        LogPrintf("OpenWallet: the passphrase decrypted the master key, but the wallet's seed did not decrypt under it\n");
+        strFailReason = DamagedWalletFailure();
     }
     return false;
 }
@@ -3054,23 +3100,41 @@ bool CWallet::Lock()
  */
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
+    std::string strFailReason;
+    return Unlock(strWalletPassphrase, strFailReason);
+}
+
+bool CWallet::Unlock(const SecureString& strWalletPassphrase, std::string& strFailReason)
+{
+    strFailReason.clear();
     CCrypter crypter;
     CKeyingMaterial vMasterKey;
+    bool fMasterKeyDecrypted = false;
 
     {
         LOCK(cs_wallet);
         BOOST_FOREACH(const MasterKeyMap::value_type& pMasterKey, mapMasterKeys)
         {
-            if(!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
+            if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod)) {
+                LogPrintf("Unlock: key derivation failed (method %u)\n", pMasterKey.second.nDerivationMethod);
+                strFailReason = KeyDerivationFailure();
                 return false;
+            }
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
                 continue; // try another master key
+            if (MasterKeyDecryptedCleanly(vMasterKey)) {
+                fMasterKeyDecrypted = true;
+            }
             // Nothing waits for the unlock to be saved: the wallet saves under
             // its operational key while locked too.
             if (CCryptoKeyStore::Unlock(vMasterKey)) {
                 return true;
             }
         }
+    }
+    if (fMasterKeyDecrypted) {
+        LogPrintf("Unlock: the passphrase decrypted the master key, but the wallet's seed or keys did not decrypt under it\n");
+        strFailReason = DamagedWalletFailure();
     }
     return false;
 }
@@ -3091,55 +3155,103 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
  */
 bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
 {
+    std::string strFailReason;
+    return ChangeWalletPassphrase(strOldWalletPassphrase, strNewWalletPassphrase, strFailReason);
+}
+
+bool CWallet::WriteMasterKeyRecord(unsigned int nID, const CMasterKey& kMasterKey)
+{
+    return CWalletDB(strWalletFile).WriteMasterKey(nID, kMasterKey);
+}
+
+bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase, std::string& strFailReason)
+{
+    strFailReason.clear();
     bool fWasLocked = IsLocked();
 
     {
         LOCK(cs_wallet);
         Lock();
+        // However this returns, including by an exception, a wallet that was
+        // locked is locked again.
+        struct RelockOnExit {
+            CWallet* pwallet;
+            bool fRelock;
+            ~RelockOnExit()
+            {
+                if (fRelock) {
+                    pwallet->Lock();
+                }
+            }
+        } relock{this, fWasLocked};
 
         CCrypter crypter;
         CKeyingMaterial vMasterKey;
+        bool fMasterKeyDecrypted = false;
         BOOST_FOREACH(MasterKeyMap::value_type& pMasterKey, mapMasterKeys)
         {
-            if(!crypter.SetKeyFromPassphrase(strOldWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
+            if (!crypter.SetKeyFromPassphrase(strOldWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod)) {
+                LogPrintf("ChangeWalletPassphrase: key derivation failed (method %u)\n", pMasterKey.second.nDerivationMethod);
+                strFailReason = KeyDerivationFailure();
                 return false;
-            if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
+            }
+            if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey)) {
                 return false;
-            if (CCryptoKeyStore::Unlock(vMasterKey))
-            {
+            }
+            if (MasterKeyDecryptedCleanly(vMasterKey)) {
+                fMasterKeyDecrypted = true;
+            }
+            if (CCryptoKeyStore::Unlock(vMasterKey)) {
+                // Wrap a copy of the master key under the new passphrase, and
+                // replace the stored one only once the copy is saved. Until
+                // then the old passphrase is the one on disk and in memory.
+                CMasterKey kNewMasterKey = pMasterKey.second;
                 int64_t nStartTime = GetTimeMillis();
 
                 // Re-encrypt the master key, upgrading the KDF to scrypt (memory-hard).
                 unsigned int newMethod = WALLET_DERIVATION_METHOD_SCRYPT;
                 unsigned int newParam  = WALLET_SCRYPT_DEFAULT_N;
 
-                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, newParam, newMethod))
-                {
+                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, kNewMasterKey.vchSalt, newParam, newMethod)) {
                     // Fallback: hardened legacy KDF (iterated SHA-512), calibrated to ~1s with a high floor.
                     newMethod = WALLET_DERIVATION_METHOD_SHA512;
                     nStartTime = GetTimeMillis();
-                    crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, 25000, newMethod);
+                    crypter.SetKeyFromPassphrase(strNewWalletPassphrase, kNewMasterKey.vchSalt, 25000, newMethod);
                     newParam = 25000000 / std::max((int64_t)1, GetTimeMillis() - nStartTime);
-                    if (newParam < WALLET_PBKDF2_MIN_ITERATIONS)
+                    if (newParam < WALLET_PBKDF2_MIN_ITERATIONS) {
                         newParam = WALLET_PBKDF2_MIN_ITERATIONS;
-                    if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, newParam, newMethod))
+                    }
+                    if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, kNewMasterKey.vchSalt, newParam, newMethod)) {
+                        LogPrintf("ChangeWalletPassphrase: key derivation for the new passphrase failed\n");
+                        strFailReason = _("Unable to derive a wallet key from the new passphrase, so the passphrase was not changed. The system may be low on memory; see debug.log.");
                         return false;
+                    }
                 }
 
-                pMasterKey.second.nDerivationMethod = newMethod;
-                pMasterKey.second.nDeriveIterations = newParam;
+                kNewMasterKey.nDerivationMethod = newMethod;
+                kNewMasterKey.nDeriveIterations = newParam;
+
+                if (!crypter.Encrypt(vMasterKey, kNewMasterKey.vchCryptedKey)) {
+                    LogPrintf("ChangeWalletPassphrase: encrypting the master key under the new passphrase failed\n");
+                    strFailReason = _("Unable to encrypt the wallet key under the new passphrase, so the passphrase was not changed.");
+                    return false;
+                }
+                if (!WriteMasterKeyRecord(pMasterKey.first, kNewMasterKey)) {
+                    LogPrintf("ChangeWalletPassphrase: saving the re-encrypted master key failed; the old passphrase should still apply\n");
+                    strFailReason = _("Unable to save the new passphrase to the wallet file, so the passphrase was not changed and the old one should still apply. Check disk space and debug.log.");
+                    return false;
+                }
+                pMasterKey.second = kNewMasterKey;
 
                 LogPrintf("Wallet passphrase changed; master key re-encrypted (method=%i, param=%i) in %.0f ms\n",
                           newMethod, newParam, (double)(GetTimeMillis() - nStartTime));
 
-                if (!crypter.Encrypt(vMasterKey, pMasterKey.second.vchCryptedKey))
-                    return false;
-                CWalletDB(strWalletFile).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-
-                if (fWasLocked)
-                    Lock();
                 return true;
             }
+        }
+        if (fMasterKeyDecrypted) {
+            LogPrintf("ChangeWalletPassphrase: the old passphrase decrypted the master key, but the wallet's seed or keys did not decrypt under it\n");
+            strFailReason = DamagedWalletFailure();
         }
     }
 
@@ -7844,10 +7956,21 @@ public:
     std::vector<boost::thread> threads;
 
     explicit NoteDecryptionThreads(size_t capacity) { threads.reserve(capacity); }
+    // A worker that can't be joined may still be writing to the buffers it
+    // borrows, which are freed once this returns. Carrying on would risk
+    // corrupting wallet memory, so the node stops, saying why.
     ~NoteDecryptionThreads()
     {
         for (auto& thread : threads) {
-            if (thread.joinable()) thread.join();
+            if (!thread.joinable()) {
+                continue;
+            }
+            try {
+                thread.join();
+            } catch (const std::exception& e) {
+                LogPrintf("Unable to wait for a note decryption thread to finish (%s); stopping, since it may still be using wallet memory\n", e.what());
+                std::abort();
+            }
         }
     }
 };

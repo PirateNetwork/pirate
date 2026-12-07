@@ -1,4 +1,5 @@
 // Copyright (c) 2023 The Zcash developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -8,6 +9,7 @@
 #include "amount.h"
 #include "streams.h"
 #include "streams_rust.h"
+#include "zcash/Proof.hpp"
 
 #include <rust/bridge.h>
 
@@ -184,6 +186,17 @@ private:
     const SaplingBundle& bundle;
     bool hasSapling;
 public:
+    // The fixed wire lengths of a v4 spend and output record, used to count a
+    // bundle's size without serializing it. The Rust serializer writes them
+    // from its own constants, and src/rust/src/sapling_protocol/sapling_bundle.rs
+    // fails to compile if those stop adding up to these totals.
+    //! cv, anchor, nullifier, rk, proof and spend authorization signature.
+    static constexpr size_t SPEND_V4_SIZE = 32 + 32 + 32 + 32 + libzcash::GROTH_PROOF_SIZE + 64;
+    //! cv, cmu, ephemeral key, note ciphertext, outgoing ciphertext and proof.
+    static constexpr size_t OUTPUT_V4_SIZE = 32 + 32 + 32 + 580 + 80 + libzcash::GROTH_PROOF_SIZE;
+    static_assert(SPEND_V4_SIZE == 384, "change the Sapling v4 spend size in sapling_bundle.rs to match");
+    static_assert(OUTPUT_V4_SIZE == 948, "change the Sapling v4 output size in sapling_bundle.rs to match");
+
     SaplingV4Writer(const SaplingBundle& bundle, bool hasSapling) :
         bundle(bundle), hasSapling(hasSapling) {}
 
@@ -204,10 +217,10 @@ public:
             return;
         }
 
-        // These v4 records have fixed wire lengths. Counting them does not
-        // require compressing value commitments or writing their payloads.
-        constexpr size_t spendSize = 32 + 32 + 32 + 32 + 192 + 64;
-        constexpr size_t outputSize = 32 + 32 + 32 + 580 + 80 + 192;
+        // Counting fixed-length records does not require compressing value
+        // commitments or writing their payloads.
+        constexpr size_t spendSize = SPEND_V4_SIZE;
+        constexpr size_t outputSize = OUTPUT_V4_SIZE;
         const auto spends = bundle.GetSpendsCount();
         const auto outputs = bundle.GetOutputsCount();
         const size_t overhead = 8 + GetSizeOfCompactSize(spends) + GetSizeOfCompactSize(outputs);

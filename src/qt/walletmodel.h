@@ -224,8 +224,10 @@ public:
     // The wallet file's name in the data folder.
     QString walletFileName() const;
     // Passphrase only needed when unlocking
-    bool setWalletLocked(bool locked, const SecureString &passPhrase=SecureString());
-    bool changePassphrase(const SecureString &oldPass, const SecureString &newPass);
+    // On failure, *failReason is left empty for a wrong passphrase and
+    // describes any other failure.
+    bool setWalletLocked(bool locked, const SecureString &passPhrase=SecureString(), QString *failReason=nullptr);
+    bool changePassphrase(const SecureString &oldPass, const SecureString &newPass, QString *failReason=nullptr);
     // Wallet backup
     bool backupWallet(const QString &filename);
 

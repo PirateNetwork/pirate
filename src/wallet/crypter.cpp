@@ -372,12 +372,18 @@ bool CCryptoKeyStore::OpenWallet(const CKeyingMaterial& vMasterKeyIn)
         return false;
     }
 
-    // Deserialize to encrypted seed
+    // Deserialize to encrypted seed. A damaged record can decrypt to bytes too
+    // short or malformed to read, which is a failure to open, not an error.
     uint256 seedFp;
     std::vector<unsigned char> vchCryptedSecret;
-    CSecureDataStream ss(vchSecret, SER_NETWORK, PROTOCOL_VERSION);
-    ss >> seedFp;
-    ss >> vchCryptedSecret;
+    try {
+        CSecureDataStream ss(vchSecret, SER_NETWORK, PROTOCOL_VERSION);
+        ss >> seedFp;
+        ss >> vchCryptedSecret;
+    } catch (const std::exception& e) {
+        LogPrintf("Initial HDSeed record is malformed: %s\n", e.what());
+        return false;
+    }
 
     // Attempt decryption to HDSeed
     HDSeed seed;

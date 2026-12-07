@@ -591,15 +591,14 @@ SSL* TLSManager::accept(SOCKET hSocket, const CAddress& addr, unsigned long& err
  * @param pnode reference to the CNode object.
  * @param fdsetRecv
  * @param fdsetSend
- * @param fdsetError
  * @return int returns -1 when socket is invalid. returns 0 otherwise.
  */
-int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fdsetSend, fd_set& fdsetError)
+int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fdsetSend)
 {
     //
     // Receive
     //
-    bool recvSet = false, sendSet = false, errorSet = false;
+    bool recvSet = false, sendSet = false;
 
     {
         LOCK(pnode->cs_hSocket);
@@ -609,10 +608,9 @@ int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fds
 
         recvSet = FD_ISSET(pnode->hSocket, &fdsetRecv);
         sendSet = FD_ISSET(pnode->hSocket, &fdsetSend);
-        errorSet = FD_ISSET(pnode->hSocket, &fdsetError);
     }
 
-    if (recvSet || errorSet) {
+    if (recvSet) {
         TRY_LOCK(pnode->cs_vRecvMsg, lockRecv);
         if (lockRecv && pnode->CanReceiveMessages()) {
             {

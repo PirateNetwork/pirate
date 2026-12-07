@@ -2155,12 +2155,16 @@ void ThreadSocketHandler()
         timeout.tv_sec  = 0;
         timeout.tv_usec = 50000; // frequency to poll pnode->vSend
 
+        // No exception set: on a connected socket it only reports TCP urgent
+        // data. On Windows that stays pending until read with MSG_OOB, and on
+        // BSD and macOS until normal data is read, so one urgent byte from a
+        // peer would keep select() returning at once and spin this thread.
+        // Without SO_OOBINLINE the kernel leaves that byte out of the normal
+        // stream, so nothing here needs to read it.
         fd_set fdsetRecv;
         fd_set fdsetSend;
-        fd_set fdsetError;
         FD_ZERO(&fdsetRecv);
         FD_ZERO(&fdsetSend);
-        FD_ZERO(&fdsetError);
         SOCKET hSocketMax = 0;
         bool have_fds = false;
 
@@ -2197,12 +2201,12 @@ void ThreadSocketHandler()
                 // * We send some data.
                 // * We wait for data to be received (and disconnect after timeout).
                 // * We process a message in the buffer (message handler thread).
-                pnode->SetSocketSelectEvents(fdsetRecv, fdsetSend, fdsetError);
+                pnode->SetSocketSelectEvents(fdsetRecv, fdsetSend);
             }
         }
 
         int nSelect = select(have_fds ? hSocketMax + 1 : 0,
-                             &fdsetRecv, &fdsetSend, &fdsetError, &timeout);
+                             &fdsetRecv, &fdsetSend, nullptr, &timeout);
         boost::this_thread::interruption_point();
 
         if (nSelect == SOCKET_ERROR)
@@ -2216,7 +2220,6 @@ void ThreadSocketHandler()
             // particular, do not invent read events for receive-paused peers.
             FD_ZERO(&fdsetRecv);
             FD_ZERO(&fdsetSend);
-            FD_ZERO(&fdsetError);
             // The timeout may have been modified by select(), even on failure.
             MilliSleep(50);
         }
@@ -2246,7 +2249,7 @@ void ThreadSocketHandler()
         {
             boost::this_thread::interruption_point();
 
-            if (tlsmanager.threadSocketHandler(pnode,fdsetRecv,fdsetSend,fdsetError)==-1){
+            if (tlsmanager.threadSocketHandler(pnode,fdsetRecv,fdsetSend)==-1){
                 continue;
             }
 
@@ -4255,7 +4258,7 @@ bool CAddrDB::Read(CAddrMan& addr)
 unsigned int ReceiveFloodSize() { return 1000*GetArg("-maxreceivebuffer", 5*1000); }
 unsigned int SendBufferSize() { return 1000*GetArg("-maxsendbuffer", 1*1000); }
 
-void CNode::SetSocketSelectEvents(fd_set& recv, fd_set& send, fd_set& error)
+void CNode::SetSocketSelectEvents(fd_set& recv, fd_set& send)
 {
     if (hSocket == INVALID_SOCKET)
         return;
@@ -4271,9 +4274,6 @@ void CNode::SetSocketSelectEvents(fd_set& recv, fd_set& send, fd_set& error)
     TRY_LOCK(cs_vRecvMsg, lockRecv);
     if (lockRecv && CanReceiveMessages()) {
         FD_SET(hSocket, &recv);
-        // Exceptional readiness can cause a read too (e.g. TCP urgent data),
-        // so it must respect exactly the same receive backpressure.
-        FD_SET(hSocket, &error);
     }
 }
 

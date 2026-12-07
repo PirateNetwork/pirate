@@ -1974,6 +1974,15 @@ public:
     bool LoadSaplingWatchOnly(const libzcash::SaplingExtendedFullViewingKey &extfvk);
     bool LoadIronwoodWatchOnly(const libzcash::IronwoodExtendedFullViewingKeyPirate &extfvk);
 
+    /**
+     * OpenWallet, Unlock and ChangeWalletPassphrase return false both for a
+     * wrong passphrase and for a failure unrelated to it, such as the key
+     * derivation running out of memory, the new passphrase not being saved,
+     * or a correct passphrase whose seed or keys are damaged.
+     * strFailReason is left empty for a wrong passphrase and describes the
+     * failure otherwise, so callers can tell the user which one happened.
+     */
+    bool OpenWallet(const SecureString& strWalletPassphrase, std::string& strFailReason);
     bool OpenWallet(const SecureString& strWalletPassphrase);
     /**
      * Lock the wallet, taking cs_wallet first.
@@ -1990,8 +1999,16 @@ public:
      * core may hold cs_wallet; see WalletModel::lockWallet().
      */
     bool Lock();
+    bool Unlock(const SecureString& strWalletPassphrase, std::string& strFailReason);
     bool Unlock(const SecureString& strWalletPassphrase);
+    bool ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase, std::string& strFailReason);
     bool ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
+
+protected:
+    //! Saves a master key record. Virtual so a test can make the save fail.
+    virtual bool WriteMasterKeyRecord(unsigned int nID, const CMasterKey& kMasterKey);
+
+public:
 
     //! True if any stored master key still uses the weak legacy (SHA-512) KDF and
     //! should be re-encrypted with the current memory-hard KDF.

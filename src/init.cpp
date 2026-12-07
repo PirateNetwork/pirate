@@ -168,11 +168,9 @@ CClientUIInterface uiInterface; // Declared but not defined in ui_interface.h
 // The network-processing threads are all part of a thread group
 // created by AppInit().
 //
-// A clean exit happens when StartShutdown() or the SIGTERM
-// signal handler sets fRequestShutdown, which triggers
-// the DetectShutdownThread(), which interrupts the main thread group.
-// DetectShutdownThread() then exits, which causes AppInit() to
-// continue (it .joins the shutdown thread).
+// A clean exit happens when StartShutdown(), StartUserShutdown() or the
+// SIGTERM signal handler sets fRequestShutdown, which WaitForShutdown()
+// notices, interrupting the main thread group so AppInit() can continue.
 // Shutdown() is then
 // called to clean up database connections, and stop other
 // threads that should only be stopped after the main network-processing
@@ -184,15 +182,56 @@ CClientUIInterface uiInterface; // Declared but not defined in ui_interface.h
 //
 
 std::atomic<bool> fRequestShutdown(false);
+// Who asked for the shutdown. The first request decides it and a later one
+// never changes it, so a failure that starts a shutdown still exits as a
+// failure when the GUI then closes its splash screen, or when the user stops
+// the node while it is already shutting down.
+std::atomic<int> nShutdownReason(SHUTDOWN_NONE);
+static_assert(ATOMIC_INT_LOCK_FREE == 2, "the SIGTERM handler records the shutdown reason");
 bool loadComplete = false;
+
+static void RecordShutdownReason(int nReason)
+{
+    int nNone = SHUTDOWN_NONE;
+    nShutdownReason.compare_exchange_strong(nNone, nReason);
+}
 
 void StartShutdown()
 {
+    // Recorded first, so whoever sees the shutdown also sees who asked for it.
+    RecordShutdownReason(SHUTDOWN_OTHER);
     fRequestShutdown = true;
 }
 bool ShutdownRequested()
 {
     return fRequestShutdown;
+}
+void StartUserShutdown()
+{
+    RecordShutdownReason(SHUTDOWN_USER);
+    fRequestShutdown = true;
+}
+void CancelShutdown()
+{
+    // The request is withdrawn before its reason. A signal landing between
+    // the two then leaves a request without a reason, which exits as a
+    // failure, rather than a user reason that a later failure couldn't replace.
+    fRequestShutdown = false;
+    nShutdownReason = SHUTDOWN_NONE;
+}
+bool UserRequestedShutdown()
+{
+    return nShutdownReason == SHUTDOWN_USER;
+}
+bool StartupEndedCleanly(bool fInitSucceeded)
+{
+    return fInitSucceeded || UserRequestedShutdown();
+}
+bool BootstrapFailureAnswerStops(int nButton)
+{
+    // The dialog says OK continues and syncs from the network. Cancel, which
+    // is also the answer when the dialog is dismissed, stops the node.
+    return nButton == CClientUIInterface::BTN_CANCEL;
 }
 
 class CCoinsViewErrorCatcher : public CCoinsViewBacked
@@ -365,6 +404,7 @@ void Shutdown()
  */
 void HandleSIGTERM(int)
 {
+    RecordShutdownReason(SHUTDOWN_USER);
     fRequestShutdown = true;
 }
 
@@ -751,6 +791,38 @@ std::vector<std::string> GetUnrunnableNotifyOptions()
     return vOptions;
 }
 
+#ifdef ENABLE_WALLET
+bool ReopenReloadedWallet(CWallet* pwallet, std::string& strError)
+{
+    strError.clear();
+
+    // Opening the wallet stores a fresh copy of the passphrase, so both that
+    // copy and the one taken here are freed before returning.
+    SecureString* pPassphrase = strOpeningWalletPassphrase;
+    strOpeningWalletPassphrase = NULL;
+    const bool fHadPassphrase = pPassphrase != NULL;
+    std::string strFailReason;
+    const bool fOpened = fHadPassphrase && pwallet->OpenWallet(*pPassphrase, strFailReason);
+    delete pPassphrase;
+    delete strOpeningWalletPassphrase;
+    strOpeningWalletPassphrase = NULL;
+    if (fOpened) {
+        return true;
+    }
+
+    std::string strCause;
+    if (!fHadPassphrase) {
+        strCause = _("the passphrase that opened it was not kept.");
+    } else if (!strFailReason.empty()) {
+        strCause = strFailReason;
+    } else {
+        strCause = _("the passphrase that opened it no longer does. The wallet file may have been changed while it was loading.");
+    }
+    strError = strprintf(_("The wallet was loaded again after its transaction archive was cleared, but could not be opened: %s Its transactions were cleared, so start with -rescan once it can be opened, to rebuild them."), strCause);
+    return false;
+}
+#endif
+
 #ifdef ENABLE_SYSTEM_COMMAND
 static void BlockNotifyCallback(bool initialSync, const CBlockIndex *pBlockIndex)
 {
@@ -871,7 +943,7 @@ void ThreadImport(std::vector<boost::filesystem::path> vImportFiles)
 
     if (GetBoolArg("-stopafterblockimport", false)) {
         LogPrintf("Stopping after block import\n");
-        StartShutdown();
+        StartUserShutdown();
     }
 }
 
@@ -2121,15 +2193,19 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             // gated behind "usingGUI &&", so a headless "-bootstrap=2" run wiped
             // the chain data above and then never re-downloaded it.
             if (!getBootstrap() && !fRequestShutdown) {
-                LogPrintf("Bootstrap download failed from all sources; continuing to sync from the network.\n");
+                LogPrintf("Bootstrap download failed from all sources.\n");
                 if (usingGUI) {
                     int keepRunning = uiInterface.ThreadSafeMessageBox(
                         "\n\n" + _("Bootstrap download failed!!!\n\nPress OK to continue and sync from the network."),
                         "", CClientUIInterface::ICON_INFORMATION | CClientUIInterface::MSG_INFORMATION | CClientUIInterface::MODAL | CClientUIInterface::BTN_OK | CClientUIInterface::BTN_CANCEL);
 
-                    if (!(keepRunning==CClientUIInterface::BTN_CANCEL)) {
-                        fRequestShutdown = true;
+                    if (BootstrapFailureAnswerStops(keepRunning)) {
+                        LogPrintf("Stopping at the user's request after the bootstrap download failed.\n");
+                        StartUserShutdown();
                     }
+                }
+                if (!ShutdownRequested()) {
+                    LogPrintf("Continuing to sync from the network.\n");
                 }
             }
         }
@@ -2251,6 +2327,14 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             std::string strLoadError;
             while(!AttemptDatabaseOpen(nBlockTreeDBCache, dbCompression, dbMaxOpenFiles, nCoinDBCache, strLoadError))
             {
+                // Opening stops early when the user asks to stop. That isn't a
+                // damaged database, so don't offer a rebuild whose OK would
+                // cancel their request. A failure that requested the shutdown
+                // itself, such as an unreadable block, still gets the offer.
+                if (UserRequestedShutdown()) {
+                    LogPrintf("Shutdown requested. Exiting.\n");
+                    return false;
+                }
                 if (!fReset) // suggest a reindex if we haven't already
                 {
                     // The answer is a button code, not a flag. BTN_ABORT is
@@ -2275,7 +2359,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     {
                         // we should try again, but this time reindex
                         fReindex = true;
-                        fRequestShutdown = false;
+                        CancelShutdown();
                     } else {
                         LogPrintf("Aborted block database rebuild. Exiting.\n");
                         return false;
@@ -2454,10 +2538,12 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             pwalletMain->NeedsKDFUpgrade()) {
             uiInterface.InitMessage(_("Upgrading wallet encryption..."));
             LogPrintf("Upgrading wallet encryption KDF to current method...\n");
-            if (pwalletMain->ChangeWalletPassphrase(*strOpeningWalletPassphrase, *strOpeningWalletPassphrase)) {
+            std::string strUpgradeFailReason;
+            if (pwalletMain->ChangeWalletPassphrase(*strOpeningWalletPassphrase, *strOpeningWalletPassphrase, strUpgradeFailReason)) {
                 LogPrintf("Wallet encryption KDF upgraded successfully.\n");
             } else {
-                LogPrintf("Warning: automatic wallet encryption KDF upgrade failed; continuing with existing encryption.\n");
+                LogPrintf("Warning: automatic wallet encryption KDF upgrade failed (%s); continuing with existing encryption.\n",
+                          strUpgradeFailReason.empty() ? "the opening passphrase did not unlock the wallet" : strUpgradeFailReason);
             }
         }
 
@@ -2531,11 +2617,12 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
               uiInterface.InitMessage(_("Reloading wallet, set to rescan..."));
               pwalletMain = new CWallet(strWalletFile);
 
-              //Check for crypted flag and wait for the wallet password if crypted
+              // Check for the crypted flag. Nothing waits for a passphrase here:
+              // the one that opened the wallet above opens it again, so RPC
+              // stays closed, openwallet included.
               DBErrors nInitalizeCryptedLoad = pwalletMain->InitalizeCryptedLoad();
               if (nInitalizeCryptedLoad == DB_LOAD_CRYPTED) {
                   pwalletMain->SetDBCrypted();
-                  SetRPCNeedsUnlocked(true);
                   DBErrors nLoadCryptedSeed = pwalletMain->LoadCryptedSeedFromDB();
                   if (nLoadCryptedSeed != DB_LOAD_OK) {
                       uiInterface.InitMessage(_("Error loading wallet.dat: Wallet crypted seed corrupted"));
@@ -2543,12 +2630,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                   }
               }
 
-              //Reopen the wallet
-              pwalletMain->OpenWallet(*strOpeningWalletPassphrase);
-
-              delete strOpeningWalletPassphrase;
-
-              SetRPCNeedsUnlocked(false);
+              // Reopen the wallet with the passphrase that opened it before the zap.
+              if (nInitalizeCryptedLoad == DB_LOAD_CRYPTED) {
+                  std::string strReopenError;
+                  if (!ReopenReloadedWallet(pwalletMain, strReopenError)) {
+                      return InitError(strReopenError);
+                  }
+              }
 
               //A Crypted wallet must have an HDSeed.
               if (pwalletMain->IsCrypted()) {

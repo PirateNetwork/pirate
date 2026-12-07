@@ -293,7 +293,7 @@ UniValue stop(const UniValue& params, bool fHelp, const CPubKey& mypk)
 #endif
 
     // Shutdown will take long enough that the response should get back
-    StartShutdown();
+    StartUserShutdown();
     sprintf(buf,"%s server stopping", !chainName.isKMD() ? chainName.symbol().c_str() : "Komodo");
     return buf;
 }
@@ -883,12 +883,21 @@ UniValue get_async_result(std::string sOpID)
 UniValue CRPCTable::execute(const std::string &strMethod, const UniValue &params) const
 {
     const CRPCCommand *pcmd = tableRPC[strMethod];
-    if (fRPCNeedUnlocked) {
-
-        if (pcmd->name != "openwallet")
+    bool fNeedUnlocked;
+    {
+        LOCK(cs_rpcWarmup);
+        fNeedUnlocked = fRPCNeedUnlocked;
+        // While startup waits for the wallet passphrase only openwallet and
+        // stop may run, so the node can be stopped without being killed. The
+        // wait checks for a shutdown request and ends startup cleanly. A
+        // method that doesn't exist gets the same answer as any other, so a
+        // null command is never read.
+        if (fNeedUnlocked && (!pcmd || (pcmd->name != "openwallet" && pcmd->name != "stop"))) {
             throw JSONRPCError(RPC_IN_WARMUP, rpcWarmupStatus);
+        }
+    }
 
-    } else {
+    if (!fNeedUnlocked) {
           // Return immediately if in warmup
           {
               LOCK(cs_rpcWarmup);

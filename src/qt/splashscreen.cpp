@@ -1,4 +1,5 @@
 // Copyright (c) 2011-2016 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -263,7 +264,7 @@ bool SplashScreen::eventFilter(QObject * obj, QEvent * ev) {
     if (ev->type() == QEvent::KeyPress) {
         QKeyEvent *keyEvent = static_cast<QKeyEvent *>(ev);
         if(keyEvent->text()[0] == 'q') {
-            StartShutdown();
+            StartUserShutdown();
         }
 
         if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
@@ -401,12 +402,15 @@ void SplashScreen::on_btnOpen_clicked()
   openWallet->ui->passPhraseEdit->setText(QString(" ").repeated(openWallet->ui->passPhraseEdit->text().size()));
   openWallet->ui->passPhraseEdit->clear();
 
-  if (pwalletMain->OpenWallet(passPhrase)) {
+  std::string strFailReason;
+  if (pwalletMain->OpenWallet(passPhrase, strFailReason)) {
       seed->setVisible(false);
       openWallet->setVisible(false);
       return;
   }
 
+  openWallet->ui->lblIncorrect->setWordWrap(true);
+  openWallet->ui->lblIncorrect->setText(strFailReason.empty() ? tr("Password Incorrect") : QString::fromStdString(strFailReason));
   openWallet->ui->lblIncorrect->setVisible(true);
 }
 
@@ -420,7 +424,7 @@ void SplashScreen::on_newSeedLanguageChanged(int index)
 
 void SplashScreen::on_btnQuit_clicked()
 {
-    StartShutdown();
+    StartUserShutdown();
 }
 
 void SplashScreen::subscribeToCoreSignals()
@@ -463,6 +467,6 @@ void SplashScreen::paintEvent(QPaintEvent *event)
 
 void SplashScreen::closeEvent(QCloseEvent *event)
 {
-    StartShutdown(); // allows an "emergency" shutdown during startup
+    StartUserShutdown(); // allows an "emergency" shutdown during startup
     event->ignore();
 }
