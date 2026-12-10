@@ -528,3 +528,41 @@ TEST_F(DoS_tests_bitcoin, DoS_OrphanPerPeerCap)
     EraseOrphansFor(peer);
     EXPECT_TRUE(mapOrphanTransactions.empty());
 }
+
+// Sends a version message from a fresh inbound peer claiming nPeerVersion.
+// Only the fields read before the version floor is checked are sent; the
+// rest of the message is optional on the wire.
+static void InjectVersionMessage(CNode* pfrom, int nPeerVersion)
+{
+    // Before the version handshake, addresses are serialized without nTime.
+    CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+    CAddress addrMe(ip(0xa0b0c0ff), NODE_NETWORK);
+    payload << nPeerVersion << (uint64_t)NODE_NETWORK << GetTime() << addrMe;
+    InjectMessage(pfrom, NetMsgType::VERSION, payload);
+}
+
+// v6.0.8 and earlier (protocol 170014 and below) are disconnected; v6.0.9 to
+// v6.0.14 (170015) and this release are accepted.
+TEST_F(DoS_tests_bitcoin, VersionBelowPeerFloorIsDisconnected)
+{
+    CAddress addrOld(ip(0xa0b0c010));
+    CNode oldNode(INVALID_SOCKET, addrOld, "", true);
+    InjectVersionMessage(&oldNode, 170014);
+    EXPECT_TRUE(oldNode.fDisconnect);
+    EXPECT_FALSE(oldNode.fSuccessfullyConnected);
+    EXPECT_EQ(oldNode.nVersion, 0);
+
+    CAddress addrFloor(ip(0xa0b0c011));
+    CNode floorNode(INVALID_SOCKET, addrFloor, "", true);
+    InjectVersionMessage(&floorNode, 170015);
+    EXPECT_FALSE(floorNode.fDisconnect);
+    EXPECT_TRUE(floorNode.fSuccessfullyConnected);
+    EXPECT_EQ(floorNode.nVersion, 170015);
+
+    CAddress addrCurrent(ip(0xa0b0c012));
+    CNode currentNode(INVALID_SOCKET, addrCurrent, "", true);
+    InjectVersionMessage(&currentNode, PROTOCOL_VERSION);
+    EXPECT_FALSE(currentNode.fDisconnect);
+    EXPECT_TRUE(currentNode.fSuccessfullyConnected);
+    EXPECT_EQ(currentNode.nVersion, PROTOCOL_VERSION);
+}

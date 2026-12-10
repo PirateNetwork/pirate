@@ -1,4 +1,5 @@
 // Copyright (c) 2012-2014 The Bitcoin Core developers
+// Copyright (c) 2026 The Pirate Chain developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -24,7 +25,7 @@
  * network protocol versioning
  */
 
-static const int PROTOCOL_VERSION = 170015;
+static const int PROTOCOL_VERSION = 170016;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
@@ -33,11 +34,13 @@ static const int INIT_PROTO_VERSION = 209;
 static const int GETHEADERS_VERSION = 31800;
 
 //! disconnect from peers older than this proto version
-//! 170014 was v6.0.0's own PROTOCOL_VERSION - setting the floor here
-//! disconnects every pre-6.0.0 release (170013 and below, e.g. v5.9.3)
-//! while still accepting v6.0.0 and later.
-static const int MIN_PEER_PROTO_VERSION = 170014;
-static const int STAKEDMIN_PEER_PROTO_VERSION = 170014;
+//! 170015 was the PROTOCOL_VERSION of v6.0.9 through v6.0.14 - setting the
+//! floor here disconnects v6.0.8 and earlier (170014 and below) while still
+//! accepting v6.0.9 and later.
+static const int MIN_PEER_PROTO_VERSION = 170015;
+static const int STAKEDMIN_PEER_PROTO_VERSION = 170015;
+static_assert(MIN_PEER_PROTO_VERSION <= PROTOCOL_VERSION && STAKEDMIN_PEER_PROTO_VERSION <= PROTOCOL_VERSION,
+              "a node must accept peers running its own protocol version");
 
 //! nTime field added to CAddress, starting with this version;
 //! if possible, avoid requesting addresses nodes older than this
