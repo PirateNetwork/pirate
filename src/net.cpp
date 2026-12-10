@@ -39,7 +39,12 @@
 #include "komodo_globals.h"
 #include "notaries_staked.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <limits>
+#include <list>
+#include <memory>
 
 #ifdef _WIN32
 #include <string.h>
@@ -918,21 +923,6 @@ CNode* FindNode(const CService& addr)
     return NULL;
 }
 
-static CAddress GetBindAddress(SOCKET sock)
-{
-    CAddress addr_bind;
-    struct sockaddr_storage sockaddr_bind;
-    socklen_t sockaddr_bind_len = sizeof(sockaddr_bind);
-    if (sock != INVALID_SOCKET) {
-        if (!getsockname(sock, (struct sockaddr*)&sockaddr_bind, &sockaddr_bind_len)) {
-            addr_bind.SetSockAddr((const struct sockaddr*)&sockaddr_bind);
-        } else {
-            LogPrintf("Warning: getsockname failed\n");
-        }
-    }
-    return addr_bind;
-}
-
 CNode* ConnectNode(CAddress addrConnect, const char *pszDest, bool fAddNode, int i2p_pool_idx)
 {
     if (pszDest == NULL) {
@@ -1653,9 +1643,8 @@ void SocketSendData(CNode *pnode)
                 //
                 if (bIsSSL)
                 {
-                    if (nRet != SSL_ERROR_WANT_READ && nRet != SSL_ERROR_WANT_WRITE)
-                    {
-                        LogPrintf("ERROR: SSL_write %s; closing connection\n", ERR_error_string(nRet, NULL));
+                    if (nRet != SSL_ERROR_WANT_READ && nRet != SSL_ERROR_WANT_WRITE) {
+                        LogPrintf("ERROR: SSL_write %s; closing connection\n", TlsErrorString(nRet));
                         pnode->CloseSocketDisconnect();
                     }
                     else
@@ -1690,115 +1679,80 @@ void SocketSendData(CNode *pnode)
 
 static list<CNode*> vNodesDisconnected;
 
-class CNodeRef {
-public:
-    CNodeRef(CNode *pnode) : _pnode(pnode) {
-        LOCK(cs_vNodes);
-        _pnode->AddRef();
-    }
-
-    ~CNodeRef() {
-        LOCK(cs_vNodes);
-        _pnode->Release();
-    }
-
-    CNode& operator *() const {return *_pnode;};
-    CNode* operator ->() const {return _pnode;};
-
-    CNodeRef& operator =(const CNodeRef& other)
-    {
-        if (this != &other) {
-            LOCK(cs_vNodes);
-
-            _pnode->Release();
-            _pnode = other._pnode;
-            _pnode->AddRef();
-        }
-        return *this;
-    }
-
-    CNodeRef(const CNodeRef& other):
-        _pnode(other._pnode)
-    {
-        LOCK(cs_vNodes);
-        _pnode->AddRef();
-    }
-private:
-    CNode *_pnode;
-};
-
-static bool ReverseCompareNodeMinPingTime(const CNodeRef &a, const CNodeRef &b)
+//! Whether a peer may be evicted to make room for a new inbound connection.
+//! Whitelisted and addnode peers are protected.
+static bool IsEvictionCandidate(const CNode* node)
 {
-    return a->nMinPingUsecTime > b->nMinPingUsecTime;
+    return node->fInbound && !node->fWhitelisted && !node->fAddNode && !node->fDisconnect;
 }
 
-static bool ReverseCompareNodeTimeConnected(const CNodeRef &a, const CNodeRef &b)
-{
-    return a->nTimeConnected > b->nTimeConnected;
-}
-
-class CompareNetGroupKeyed
-{
-    std::vector<unsigned char> vchSecretKey;
-public:
-    CompareNetGroupKeyed()
-    {
-        vchSecretKey.resize(32, 0);
-        GetRandBytes(vchSecretKey.data(), vchSecretKey.size());
-    }
-
-    bool operator()(const CNodeRef &a, const CNodeRef &b)
-    {
-        std::vector<unsigned char> vchGroupA, vchGroupB;
-        CSHA256 hashA, hashB;
-        std::vector<unsigned char> vchA(32), vchB(32);
-
-        vchGroupA = a->addr.GetGroup(addrman.m_asmap);
-        vchGroupB = b->addr.GetGroup(addrman.m_asmap);
-
-        hashA.Write(begin_ptr(vchGroupA), vchGroupA.size());
-        hashB.Write(begin_ptr(vchGroupB), vchGroupB.size());
-
-        hashA.Write(begin_ptr(vchSecretKey), vchSecretKey.size());
-        hashB.Write(begin_ptr(vchSecretKey), vchSecretKey.size());
-
-        hashA.Finalize(begin_ptr(vchA));
-        hashB.Finalize(begin_ptr(vchB));
-
-        return vchA < vchB;
-    }
+//! What eviction needs to know of a candidate, read once under cs_vNodes.
+//! The sorts below then see values no other thread changes while they run,
+//! and each peer's network group is computed once rather than per comparison.
+struct EvictionCandidate {
+    CNode* node; //!< valid while cs_vNodes is held: a peer is deleted only once out of vNodes
+    std::vector<unsigned char> group;
+    //! The group hashed with a key chosen at startup, so an attacker can't
+    //! predict which groups the netgroup protection keeps.
+    std::vector<unsigned char> keyedGroup;
+    int64_t nMinPingUsecTime;
+    int64_t nTimeConnected;
+    int nVersion;
 };
 
-static bool AttemptToEvictConnection(bool fPreferNewConnection) {
-    std::vector<CNodeRef> vEvictionCandidates;
+static std::vector<unsigned char> GetKeyedNetGroup(const std::vector<unsigned char>& group)
+{
+    static const std::vector<unsigned char> vchSecretKey = [] {
+        std::vector<unsigned char> vchKey(32, 0);
+        GetRandBytes(vchKey.data(), vchKey.size());
+        return vchKey;
+    }();
+    std::vector<unsigned char> vchHash(CSHA256::OUTPUT_SIZE);
+    CSHA256().Write(group.data(), group.size()).Write(vchSecretKey.data(), vchSecretKey.size()).Finalize(vchHash.data());
+    return vchHash;
+}
+
+//! Picks an inbound peer to evict to make room for a new connection, and
+//! disconnects it unless fDryRun, which only reports whether one would be.
+static bool EvictConnectionUncached(bool fPreferNewConnection, bool fDryRun) {
+    // With nothing to choose from, cs_main isn't needed.
     {
         LOCK(cs_vNodes);
-
-        BOOST_FOREACH(CNode *node, vNodes) {
-            if (node->fWhitelisted)
-                continue;
-            if (node->fAddNode)  // Protect addnode connections from eviction
-                continue;
-            if (!node->fInbound)
-                continue;
-            if (node->fDisconnect)
-                continue;
-            vEvictionCandidates.push_back(CNodeRef(node));
+        if (std::none_of(vNodes.begin(), vNodes.end(), IsEvictionCandidate)) {
+            return false;
         }
     }
 
-    if (vEvictionCandidates.empty()) return false;
-
-    // Protect connections with certain characteristics
-
-    // Check version of eviction candidates and prioritize nodes which do not support network upgrade.
-    std::vector<CNodeRef> vTmpEvictionCandidates;
+    // Read before taking cs_vNodes, which must never be held while waiting
+    // for cs_main.
     int height;
     {
         LOCK(cs_main);
         height = chainActive.Height();
     }
 
+    // The candidates are collected, chosen among and marked under one hold.
+    // Several handshake threads may evict at once; each then sees the peers
+    // the others chose, and the protections below apply to the peers that
+    // are actually left.
+    LOCK(cs_vNodes);
+    std::vector<EvictionCandidate> vEvictionCandidates;
+    for (CNode* node : vNodes) {
+        if (IsEvictionCandidate(node)) {
+            std::vector<unsigned char> group = node->addr.GetGroup(addrman.m_asmap);
+            std::vector<unsigned char> keyedGroup = GetKeyedNetGroup(group);
+            vEvictionCandidates.push_back(EvictionCandidate{node, std::move(group), std::move(keyedGroup),
+                                                            node->nMinPingUsecTime, node->nTimeConnected, node->nVersion});
+        }
+    }
+
+    if (vEvictionCandidates.empty()) {
+        return false;
+    }
+
+    // Protect connections with certain characteristics
+
+    // Check version of eviction candidates and prioritize nodes which do not support network upgrade.
     const Consensus::Params& params = Params().GetConsensus();
     auto nextEpoch = NextEpoch(height, params);
     if (nextEpoch.has_value()) {
@@ -1810,9 +1764,10 @@ static bool AttemptToEvictConnection(bool fPreferNewConnection) {
             height >= nActivationHeight - NETWORK_UPGRADE_PEER_PREFERENCE_BLOCK_PERIOD)
         {
             // Find any nodes which don't support the protocol version for the next upgrade
-            for (const CNodeRef &node : vEvictionCandidates) {
-                if (node->nVersion < params.vUpgrades[idx].nProtocolVersion) {
-                    vTmpEvictionCandidates.push_back(node);
+            std::vector<EvictionCandidate> vTmpEvictionCandidates;
+            for (const EvictionCandidate& candidate : vEvictionCandidates) {
+                if (candidate.nVersion < params.vUpgrades[idx].nProtocolVersion) {
+                    vTmpEvictionCandidates.push_back(candidate);
                 }
             }
 
@@ -1825,93 +1780,128 @@ static bool AttemptToEvictConnection(bool fPreferNewConnection) {
 
     // Deterministically select 4 peers to protect by netgroup.
     // An attacker cannot predict which netgroups will be protected.
-    static CompareNetGroupKeyed comparerNetGroupKeyed;
-    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(), comparerNetGroupKeyed);
+    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(),
+              [](const EvictionCandidate& a, const EvictionCandidate& b) { return a.keyedGroup < b.keyedGroup; });
     vEvictionCandidates.erase(vEvictionCandidates.end() - std::min(4, static_cast<int>(vEvictionCandidates.size())), vEvictionCandidates.end());
 
-    if (vEvictionCandidates.empty()) return false;
+    if (vEvictionCandidates.empty()) {
+        return false;
+    }
 
     // Protect the 8 nodes with the best ping times.
     // An attacker cannot manipulate this metric without physically moving nodes closer to the target.
-    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(), ReverseCompareNodeMinPingTime);
+    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(),
+              [](const EvictionCandidate& a, const EvictionCandidate& b) { return a.nMinPingUsecTime > b.nMinPingUsecTime; });
     vEvictionCandidates.erase(vEvictionCandidates.end() - std::min(8, static_cast<int>(vEvictionCandidates.size())), vEvictionCandidates.end());
 
-    if (vEvictionCandidates.empty()) return false;
+    if (vEvictionCandidates.empty()) {
+        return false;
+    }
 
     // Protect the half of the remaining nodes which have been connected the longest.
     // This replicates the existing implicit behavior.
-    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(), ReverseCompareNodeTimeConnected);
+    std::sort(vEvictionCandidates.begin(), vEvictionCandidates.end(),
+              [](const EvictionCandidate& a, const EvictionCandidate& b) { return a.nTimeConnected > b.nTimeConnected; });
     vEvictionCandidates.erase(vEvictionCandidates.end() - static_cast<int>(vEvictionCandidates.size() / 2), vEvictionCandidates.end());
 
-    if (vEvictionCandidates.empty()) return false;
+    if (vEvictionCandidates.empty()) {
+        return false;
+    }
 
     // Identify the network group with the most connections and youngest member.
     // (vEvictionCandidates is already sorted by reverse connect time)
     std::vector<unsigned char> naMostConnections;
     unsigned int nMostConnections = 0;
     int64_t nMostConnectionsTime = 0;
-    std::map<std::vector<unsigned char>, std::vector<CNodeRef> > mapAddrCounts;
-    BOOST_FOREACH(const CNodeRef &node, vEvictionCandidates) {
-        mapAddrCounts[node->addr.GetGroup(addrman.m_asmap)].push_back(node);
-        int64_t grouptime = mapAddrCounts[node->addr.GetGroup(addrman.m_asmap)][0]->nTimeConnected;
-        size_t groupsize = mapAddrCounts[node->addr.GetGroup(addrman.m_asmap)].size();
+    std::map<std::vector<unsigned char>, std::vector<CNode*> > mapAddrCounts;
+    std::map<std::vector<unsigned char>, int64_t> mapGroupTime;
+    for (const EvictionCandidate& candidate : vEvictionCandidates) {
+        std::vector<CNode*>& vGroup = mapAddrCounts[candidate.group];
+        if (vGroup.empty()) {
+            mapGroupTime[candidate.group] = candidate.nTimeConnected;
+        }
+        vGroup.push_back(candidate.node);
+        const int64_t grouptime = mapGroupTime[candidate.group];
+        const size_t groupsize = vGroup.size();
 
         if (groupsize > nMostConnections || (groupsize == nMostConnections && grouptime > nMostConnectionsTime)) {
             nMostConnections = groupsize;
             nMostConnectionsTime = grouptime;
-            naMostConnections = node->addr.GetGroup(addrman.m_asmap);
+            naMostConnections = candidate.group;
         }
     }
 
     // Reduce to the network group with the most connections
-    vEvictionCandidates = mapAddrCounts[naMostConnections];
+    const std::vector<CNode*>& vChosenGroup = mapAddrCounts[naMostConnections];
 
-    // Do not disconnect peers if there is only one unprotected connection from their network group.
-    if (vEvictionCandidates.size() <= 1)
-        // unless we prefer the new connection (for whitelisted peers)
-        if (!fPreferNewConnection)
-            return false;
+    // Do not disconnect peers if there is only one unprotected connection
+    // from their network group, unless we prefer the new connection (for
+    // whitelisted peers).
+    if (vChosenGroup.size() <= 1 && !fPreferNewConnection) {
+        return false;
+    }
 
     // Disconnect from the network group with the most connections
-    vEvictionCandidates[0]->fDisconnect = true;
+    if (!fDryRun) {
+        vChosenGroup[0]->fDisconnect = true;
+    }
 
     return true;
 }
 
-static void AcceptConnection(const ListenSocket& hListenSocket) {
-    struct sockaddr_storage sockaddr;
-    socklen_t len = sizeof(sockaddr);
-    SOCKET hSocket = accept(hListenSocket.socket, (struct sockaddr*)&sockaddr, &len);
-    CAddress addr;
-
-    if (hSocket == INVALID_SOCKET) {
-        const int nErr = WSAGetLastError();
-        if (nErr != WSAEWOULDBLOCK) {
-            LogPrintf("socket error accept failed: %s\n", NetworkErrorString(nErr));
-        }
-        return;
+//! As EvictConnectionUncached. A handshake thread asks for a dry run for every
+//! connection it admits while every inbound slot is taken, and each costs a
+//! wait for cs_main and a pass over the peers under cs_vNodes, so a dry run's
+//! answer is reused for a second while the number of candidates stays the
+//! same. It only decides whether to start a handshake: the real choice is
+//! made when the handshake finishes.
+static bool AttemptToEvictConnection(bool fPreferNewConnection, bool fDryRun = false) {
+    if (!fDryRun) {
+        return EvictConnectionUncached(fPreferNewConnection, false);
     }
 
-    if (!addr.SetSockAddr((const struct sockaddr*)&sockaddr)) {
-        LogPrintf("Warning: Unknown socket family\n");
+    size_t nCandidates = 0;
+    {
+        LOCK(cs_vNodes);
+        nCandidates = std::count_if(vNodes.begin(), vNodes.end(), IsEvictionCandidate);
     }
-
-    const CAddress addr_bind = GetBindAddress(hSocket);
-
-    bool whitelisted = hListenSocket.whitelisted || CNode::IsWhitelistedRange(addr);
-
-    CreateNodeFromAcceptedSocket(hSocket, whitelisted, addr_bind, addr, hListenSocket.onion);
+    struct DryRunAnswer {
+        int64_t nUntil = 0;
+        size_t nCandidates = 0;
+        bool fPreferNewConnection = false;
+        bool fAnswer = false;
+    };
+    thread_local DryRunAnswer lastAnswer;
+    const int64_t nNow = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nNow < lastAnswer.nUntil && lastAnswer.nCandidates == nCandidates &&
+        lastAnswer.fPreferNewConnection == fPreferNewConnection) {
+        return lastAnswer.fAnswer;
+    }
+    const bool fAnswer = EvictConnectionUncached(fPreferNewConnection, true);
+    lastAnswer = DryRunAnswer{nNow + 1000, nCandidates, fPreferNewConnection, fAnswer};
+    return fAnswer;
 }
 
-void CreateNodeFromAcceptedSocket(SOCKET hSocket,
-                                            bool whitelisted,
-                                            const CAddress& addr_bind,
-                                            const CAddress& addr,
-                                            bool fOnionListener,
-                                            int i2p_pool_idx,
-                                            uint32_t i2p_pool_generation)
+//! Checks whether an accepted connection may become a peer, and prepares its
+//! socket. Returns false, having closed the socket, when it may not.
+//!
+//! nPendingFromIP counts the caller's handshakes in progress from the same
+//! address, which the per-address limit includes. fDeferEviction is set for a
+//! connection whose TLS handshake is still to come: when every inbound slot
+//! is taken it is only checked for a peer that could make room, and one is
+//! evicted once the handshake has finished, so a connection that never
+//! finishes it can't push out an established peer.
+static bool AdmitInboundConnection(SOCKET hSocket,
+                                   bool whitelisted,
+                                   const CAddress& addr,
+                                   bool fOnionListener,
+                                   int i2p_pool_idx,
+                                   uint32_t i2p_pool_generation,
+                                   int nPendingFromIP,
+                                   bool fDeferEviction)
 {
-    int nInboundThisIP = 0;
+    int nInboundThisIP = nPendingFromIP;
     int nInbound = 0;
     int nMaxInbound = nMaxConnections - MAX_OUTBOUND_CONNECTIONS;
 
@@ -1921,7 +1911,11 @@ void CreateNodeFromAcceptedSocket(SOCKET hSocket,
         {
             if (pnode->fInbound)
             {
-                nInbound++;
+                // A peer being disconnected holds no slot, but still counts
+                // toward its address's limit until it is gone.
+                if (!pnode->fDisconnect) {
+                    nInbound++;
+                }
                 // Compare as CNetAddr (address only, no port): this counts
                 // connections sharing a source IP regardless of source port,
                 // which is what MAX_INBOUND_FROMIP is meant to limit (every
@@ -1947,52 +1941,49 @@ void CreateNodeFromAcceptedSocket(SOCKET hSocket,
     if (!fNetworkActive) {
         LogPrintf("connection from %s dropped: not accepting new connections\n", addr.ToString());
         CloseSocket(hSocket);
-        return;
+        return false;
     }
 
-    if (!IsSelectableSocket(hSocket))
-    {
+    if (!IsSelectableSocket(hSocket)) {
         LogPrintf("connection from %s dropped: non-selectable socket\n", addr.ToString());
         CloseSocket(hSocket);
-        return;
+        return false;
     }
 
-    if (CNode::IsBanned(addr) && !whitelisted)
-    {
-        LogPrintf("connection from %s dropped (banned)\n", addr.ToString());
+    if (CNode::IsBanned(addr) && !whitelisted) {
+        LogPrint("net", "connection from %s dropped (banned)\n", addr.ToString());
         CloseSocket(hSocket);
-        return;
+        return false;
     }
 
-    if (!IsReachable(addr))
-    {
+    if (!IsReachable(addr)) {
         CloseSocket(hSocket);
-        return;
+        return false;
     }
 
-    if (ShouldRejectLocalNonOnionInbound(addr, fOnionListener, GetBoolArg("-allowlocalip", false)))
-    {
+    if (ShouldRejectLocalNonOnionInbound(addr, fOnionListener, GetBoolArg("-allowlocalip", false))) {
         LogPrint("net", "connection from %s dropped: local (non-Tor) inbound connections are disabled; set -allowlocalip to allow\n", addr.ToString());
         CloseSocket(hSocket);
-        return;
+        return false;
     }
 
-    if (nInbound >= nMaxInbound)
-    {
-        if (!AttemptToEvictConnection(whitelisted)) {
-            // No connection to evict, disconnect the new connection
-            LogPrint("net", "failed to find an eviction candidate - connection dropped (full)\n");
-            CloseSocket(hSocket);
-            return;
-        }
-    }
-
-    if (ShouldRejectForInboundFromIPCap(nInboundThisIP, nMaxInboundFromIP, fOnionListener))
-    {
-        // No connection to evict, disconnect the new connection
+    if (ShouldRejectForInboundFromIPCap(nInboundThisIP, nMaxInboundFromIP, fOnionListener)) {
+        // Checked before looking for a peer to evict, which takes cs_main.
         LogPrint("net", "too many connections from %s, connection refused\n", addr.ToString());
         CloseSocket(hSocket);
-        return;
+        return false;
+    }
+
+    // Every inbound slot is taken by a peer. A connection whose handshake is
+    // still to come is only checked for a peer that could make room; one is
+    // evicted once its handshake has finished. A free slot doesn't keep
+    // anyone out while handshakes are in progress: whoever finishes first
+    // takes it, and a later one makes room then.
+    if (nInbound >= nMaxInbound && !AttemptToEvictConnection(whitelisted, fDeferEviction)) {
+        // No connection to evict, disconnect the new connection
+        LogPrint("net", "failed to find an eviction candidate - connection dropped (full)\n");
+        CloseSocket(hSocket);
+        return false;
     }
 
     // According to the internet TCP_NODELAY is not carried into accepted sockets
@@ -2004,39 +1995,35 @@ void CreateNodeFromAcceptedSocket(SOCKET hSocket,
     setsockopt(hSocket, IPPROTO_TCP, TCP_NODELAY, (void*)&set, sizeof(int));
 #endif
 
-SSL *ssl = NULL;
-
-SetSocketNonBlocking(hSocket, true);
-
-    {
-        // TLS is mandatory for every peer except an operator-whitelisted
-        // -plaintextpeer IP (e.g. pool software on a local/trusted address) -
-        // no general fallback, no discovered/remembered exceptions, just
-        // this static per-IP allowlist, and never for a Tor connection (see
-        // ShouldExemptInboundFromTls).
-        bool plaintextpeer = ShouldExemptInboundFromTls(addr, fOnionListener);
-        if (!plaintextpeer) {
-            unsigned long err_code = 0;
-            ssl = tlsmanager.accept(hSocket, addr, err_code);
-            if (!ssl) {
-                LogPrint("tls", "%s():%d - err_code %x, failure accepting connection from %s\n", __func__, __LINE__, err_code, addr.ToStringIP());
-                CloseSocket(hSocket);
-                return;
-            }
-        }
+    // A handshake that takes a step only when its socket is ready relies on
+    // the socket never blocking.
+    if (!SetSocketNonBlocking(hSocket, true)) {
+        LogPrint("net", "connection from %s dropped: its socket could not be made non-blocking\n", addr.ToString());
+        return false;
     }
-    // certificate validation is disabled by default
-    if (CNode::GetTlsValidate())
-    {
-        if (ssl && !ValidatePeerCertificate(ssl))
-        {
-            LogPrintf ("TLS: ERROR: Wrong client certificate from %s. Connection will be closed.\n", addr.ToString());
+    return true;
+}
 
-            SSL_shutdown(ssl);
-            CloseSocket(hSocket);
-            SSL_free(ssl);
-            return;
-        }
+//! Adds an admitted inbound connection as a peer once its TLS handshake, if
+//! it needed one, has finished. ssl is NULL for a -plaintextpeer connection.
+//! fDeferredEviction is set when admission left making room until now.
+static void AddInboundNode(SOCKET hSocket,
+                           SSL* ssl,
+                           bool whitelisted,
+                           const CAddress& addr,
+                           bool fOnionListener,
+                           int i2p_pool_idx,
+                           uint32_t i2p_pool_generation,
+                           bool fDeferredEviction)
+{
+    // certificate validation is disabled by default
+    if (ssl && CNode::GetTlsValidate() && !ValidatePeerCertificate(ssl)) {
+        LogPrintf ("TLS: ERROR: Wrong client certificate from %s. Connection will be closed.\n", addr.ToString());
+
+        SSL_shutdown(ssl);
+        CloseSocket(hSocket);
+        SSL_free(ssl);
+        return;
     }
 
     CNode* pnode = new CNode(hSocket, addr, "", true, ssl);
@@ -2045,20 +2032,676 @@ SetSocketNonBlocking(hSocket, true);
     pnode->m_inbound_onion = fOnionListener;
     pnode->m_i2p_pool_idx = i2p_pool_idx;
     pnode->m_i2p_pool_generation = i2p_pool_generation;
-    if (i2p_pool_idx >= 0) {
-        LOCK(cs_i2p_relay_pool);
-        if ((size_t)i2p_pool_idx < g_i2p_relay_pool.size())
-            g_i2p_relay_pool[i2p_pool_idx].nPeerCount++;
-    }
 
-    LogPrint("net", "connection from %s accepted\n", addr.ToString());
+    if (!fDeferredEviction) {
+        if (i2p_pool_idx >= 0) {
+            LOCK(cs_i2p_relay_pool);
+            if ((size_t)i2p_pool_idx < g_i2p_relay_pool.size()) {
+                g_i2p_relay_pool[i2p_pool_idx].nPeerCount++;
+            }
+        }
 
-    {
+        LogPrint("net", "connection from %s accepted\n", addr.ToString());
+
         LOCK(cs_vNodes);
         vNodes.push_back(pnode);
+        return;
+    }
+
+    // The connection becomes a peer only if, at the moment it is added, the
+    // node still takes connections from it and an inbound slot is free. The
+    // check and the addition share one hold of cs_vNodes, so connections
+    // finishing together on different threads can't take the same slot;
+    // SetNetworkActive and banning change their state before taking
+    // cs_vNodes, so a peer added here is disconnected by them if it slipped
+    // in first.
+    //
+    // A peer already being disconnected doesn't hold a slot. When every slot
+    // is taken a peer is evicted, now that the handshake has finished, and
+    // the slot is checked again, as a connection finishing on another thread
+    // may have taken it. The last pass evicts no one, as nothing would check
+    // for the room it made.
+    static const int MAX_EVICTION_PASSES = 8;
+    std::string strDropped;
+    for (int nPass = 0; nPass < MAX_EVICTION_PASSES && strDropped.empty(); nPass++) {
+        {
+            LOCK(cs_vNodes);
+            if (!fNetworkActive) {
+                strDropped = "not accepting new connections";
+            } else if (CNode::IsBanned(addr) && !whitelisted) {
+                strDropped = "banned";
+            } else if (boost::this_thread::interruption_requested()) {
+                strDropped = "the node is stopping";
+            } else {
+                int nInbound = 0;
+                for (const CNode* pnodeOther : vNodes) {
+                    if (pnodeOther->fInbound && !pnodeOther->fDisconnect) {
+                        nInbound++;
+                    }
+                }
+                if (nInbound < nMaxConnections - MAX_OUTBOUND_CONNECTIONS) {
+                    vNodes.push_back(pnode);
+                    LogPrint("net", "connection from %s accepted\n", addr.ToString());
+                    return;
+                }
+            }
+        }
+        if (strDropped.empty() && nPass + 1 < MAX_EVICTION_PASSES && !AttemptToEvictConnection(whitelisted)) {
+            strDropped = "no inbound slot, and no peer to evict";
+        }
+    }
+    if (strDropped.empty()) {
+        strDropped = "no inbound slot came free for it";
+    }
+
+    LogPrint("net", "connection from %s dropped after its handshake: %s\n", addr.ToString(), strDropped);
+    // Closes the connection, sending its close_notify without waiting.
+    delete pnode;
+}
+
+void CreateNodeFromAcceptedSocket(SOCKET hSocket,
+                                  bool whitelisted,
+                                  const CAddress& addr,
+                                  bool fOnionListener,
+                                  int i2p_pool_idx,
+                                  uint32_t i2p_pool_generation)
+{
+    if (!AdmitInboundConnection(hSocket, whitelisted, addr, fOnionListener, i2p_pool_idx, i2p_pool_generation, 0, false)) {
+        return;
+    }
+
+    SSL* ssl = NULL;
+    // TLS is mandatory for every peer except an operator-whitelisted
+    // -plaintextpeer IP (e.g. pool software on a local/trusted address) - no
+    // general fallback, no discovered/remembered exceptions, just this static
+    // per-IP allowlist, and never for a Tor connection (see
+    // ShouldExemptInboundFromTls).
+    if (!ShouldExemptInboundFromTls(addr, fOnionListener)) {
+        unsigned long err_code = 0;
+        ssl = tlsmanager.accept(hSocket, addr, err_code);
+        if (!ssl) {
+            LogPrint("tls", "%s():%d - err_code %x, failure accepting connection from %s\n", __func__, __LINE__, err_code, addr.ToStringIP());
+            CloseSocket(hSocket);
+            return;
+        }
+    }
+    AddInboundNode(hSocket, ssl, whitelisted, addr, fOnionListener, i2p_pool_idx, i2p_pool_generation, false);
+}
+
+size_t SelectPendingHandshakeToEvict(const std::vector<PendingHandshakeInfo>& vPending)
+{
+    assert(!vPending.empty());
+    // For each network group: how many entries it has, and its oldest.
+    std::map<std::vector<unsigned char>, std::pair<size_t, size_t>> mapGroups;
+    for (size_t i = 0; i < vPending.size(); i++) {
+        auto inserted = mapGroups.emplace(vPending[i].group, std::make_pair(0, i));
+        std::pair<size_t, size_t>& group = inserted.first->second;
+        group.first++;
+        if (vPending[i].nTimeAdmitted < vPending[group.second].nTimeAdmitted) {
+            group.second = i;
+        }
+    }
+
+    const std::pair<size_t, size_t>* pChosen = nullptr;
+    for (const auto& group : mapGroups) {
+        if (!pChosen || group.second.first > pChosen->first ||
+            (group.second.first == pChosen->first &&
+             vPending[group.second.second].nTimeAdmitted < vPending[pChosen->second].nTimeAdmitted)) {
+            pChosen = &group.second;
+        }
+    }
+    return pChosen->second;
+}
+
+PendingHandshakeRoom ChoosePendingHandshakeRoom(const std::vector<PendingHandshakeInfo>& vPending,
+                                                const std::vector<unsigned char>& newGroup,
+                                                int64_t nNow,
+                                                size_t nPoolSize,
+                                                int64_t nMinAgeMillis)
+{
+    std::map<std::vector<unsigned char>, size_t> mapGroupSize;
+    for (const PendingHandshakeInfo& pending : vPending) {
+        mapGroupSize[pending.group]++;
+    }
+    const size_t nNewGroupSize = mapGroupSize.count(newGroup) ? mapGroupSize[newGroup] : 0;
+
+    if (vPending.size() < nPoolSize) {
+        return PendingHandshakeRoom{true, -1};
+    }
+    if (vPending.empty()) {
+        return PendingHandshakeRoom{false, -1};
+    }
+
+    // A group crowded well beyond the newcomer's loses its oldest, however
+    // young, so a few crowded groups can't keep newcomers from other groups
+    // out by staying young.
+    const size_t nMostCrowded = SelectPendingHandshakeToEvict(vPending);
+    if (mapGroupSize[vPending[nMostCrowded].group] >= nNewGroupSize + 2) {
+        return PendingHandshakeRoom{true, static_cast<int>(nMostCrowded)};
+    }
+
+    // Groups about equally full, as when an attacker spreads over many: only
+    // handshakes old enough to be overdue can be pushed out, so a flood of
+    // new connections never pushes out an honest one still in progress.
+    std::vector<PendingHandshakeInfo> vEligible;
+    std::vector<size_t> vIndex;
+    for (size_t i = 0; i < vPending.size(); i++) {
+        if (nNow - vPending[i].nTimeAdmitted >= nMinAgeMillis) {
+            vEligible.push_back(vPending[i]);
+            vIndex.push_back(i);
+        }
+    }
+    if (vEligible.empty()) {
+        return PendingHandshakeRoom{false, -1};
+    }
+    return PendingHandshakeRoom{true, static_cast<int>(vIndex[SelectPendingHandshakeToEvict(vEligible)])};
+}
+
+CHandshakeFailureTracker::CHandshakeFailureTracker(int nFailuresBeforeRefusalIn,
+                                                   int64_t nWindowMillisIn,
+                                                   int nAddressesPerSlash64In,
+                                                   size_t nMaxSourcesIn) :
+    nFailuresBeforeRefusal(std::max(1, nFailuresBeforeRefusalIn)),
+    nWindowMillis(nWindowMillisIn),
+    nAddressesPerSlash64(std::max(1, nAddressesPerSlash64In)),
+    nMaxSources(nMaxSourcesIn)
+{
+}
+
+CNetAddr CHandshakeFailureTracker::GetFailureAddress(const CNetAddr& addr)
+{
+    if (addr.IsIPv6() && addr.HasLinkedIPv4()) {
+        struct in_addr ipv4;
+        ipv4.s_addr = htonl(addr.GetLinkedIPv4());
+        return CNetAddr(ipv4);
+    }
+    return addr;
+}
+
+CSubNet CHandshakeFailureTracker::RecordFailure(const CNetAddr& addrIn, int64_t nNow)
+{
+    CSubNet refuse;
+    const CNetAddr addr = GetFailureAddress(addrIn);
+
+    const CSubNet address(addr);
+    std::deque<int64_t>& failures = mapAddressFailures[address];
+    while (!failures.empty() && nNow - failures.front() >= nWindowMillis) {
+        failures.pop_front();
+    }
+    failures.push_back(nNow);
+    if (failures.size() >= nFailuresBeforeRefusal) {
+        mapAddressFailures.erase(address);
+        refuse = address;
+    }
+
+    if (addr.IsIPv6()) {
+        const CSubNet slash64(addr, 64);
+        std::map<CNetAddr, std::deque<int64_t>>& mapAddresses = mapSlash64Failures[slash64];
+        for (auto it = mapAddresses.begin(); it != mapAddresses.end();) {
+            while (!it->second.empty() && nNow - it->second.front() >= nWindowMillis) {
+                it->second.pop_front();
+            }
+            if (it->second.empty()) {
+                it = mapAddresses.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        std::deque<int64_t>& addressFailures = mapAddresses[addr];
+        addressFailures.push_back(nNow);
+        if (addressFailures.size() > nFailuresBeforeRefusal) {
+            addressFailures.pop_front();
+        }
+
+        // Each address counts for at most its share of the failures needed.
+        // While the range isn't refused, it holds fewer addresses than
+        // failures needed, or few enough, so it stays small.
+        const size_t nShare = (nFailuresBeforeRefusal + nAddressesPerSlash64 - 1) / nAddressesPerSlash64;
+        size_t nCounted = 0;
+        for (const auto& entry : mapAddresses) {
+            nCounted += std::min(entry.second.size(), nShare);
+        }
+        if (mapAddresses.size() >= nAddressesPerSlash64 && nCounted >= nFailuresBeforeRefusal) {
+            mapSlash64Failures.erase(slash64);
+            refuse = slash64;
+        }
+    }
+
+    if (mapAddressFailures.size() > nMaxSources || mapSlash64Failures.size() > nMaxSources) {
+        Prune(nNow);
+    }
+    return refuse;
+}
+
+size_t CHandshakeFailureTracker::GetSourceCount() const
+{
+    return mapAddressFailures.size() + mapSlash64Failures.size();
+}
+
+//! Keeps a failure map within nMaxSources: sources whose failures have all
+//! left the window go first, then those with a single failure. Failures
+//! spread over more sources than are kept put none of them near the limit.
+template <typename Map>
+static void PruneFailures(Map& mapFailures,
+                          size_t nMaxSources,
+                          std::function<bool(const typename Map::mapped_type&)> fExpired,
+                          std::function<size_t(const typename Map::mapped_type&)> fCount)
+{
+    for (auto it = mapFailures.begin(); it != mapFailures.end();) {
+        if (fExpired(it->second)) {
+            it = mapFailures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = mapFailures.begin(); it != mapFailures.end() && mapFailures.size() > nMaxSources;) {
+        if (fCount(it->second) <= 1) {
+            it = mapFailures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (mapFailures.size() > nMaxSources) {
+        mapFailures.clear();
     }
 }
 
+void CHandshakeFailureTracker::Prune(int64_t nNow)
+{
+    PruneFailures(mapAddressFailures, nMaxSources,
+        [&](const std::deque<int64_t>& failures) { return nNow - failures.back() >= nWindowMillis; },
+        [](const std::deque<int64_t>& failures) { return failures.size(); });
+    PruneFailures(mapSlash64Failures, nMaxSources,
+        [&](const std::map<CNetAddr, std::deque<int64_t>>& mapAddresses) {
+            for (const auto& entry : mapAddresses) {
+                if (nNow - entry.second.back() < nWindowMillis) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        [](const std::map<CNetAddr, std::deque<int64_t>>& mapAddresses) {
+            size_t nFailures = 0;
+            for (const auto& entry : mapAddresses) {
+                nFailures += entry.second.size();
+            }
+            return nFailures;
+        });
+}
+
+static int64_t GetSteadyMillis()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+CInboundHandshakes::CInboundHandshakes(bool fOnionIn, int nMaxPendingIn, int nMaxPendingWhitelistedIn, int nTimeoutSecondsIn,
+                                       int nMinEvictAgeMillisIn, int nFailuresBeforeRefusal, bool fExemptUnroutableIn) :
+    fOnion(fOnionIn),
+    nMaxPending(nMaxPendingIn >= 0 ? nMaxPendingIn : (fOnionIn ? MAX_PENDING_ONION_HANDSHAKES : MAX_PENDING_CLEARNET_HANDSHAKES)),
+    nMaxPendingWhitelisted(nMaxPendingWhitelistedIn),
+    nTimeoutMillis(int64_t{nTimeoutSecondsIn} * 1000),
+    nMinEvictAgeMillis(nMinEvictAgeMillisIn >= 0 ? nMinEvictAgeMillisIn : (fOnionIn ? 0 : MIN_PENDING_HANDSHAKE_AGE_MILLIS)),
+    fExemptUnroutable(fExemptUnroutableIn),
+    failureTracker(nFailuresBeforeRefusal, int64_t{HANDSHAKE_FAILURE_WINDOW_SECONDS} * 1000),
+    nPendingCount(0)
+{
+}
+
+CInboundHandshakes::~CInboundHandshakes()
+{
+    CloseAll();
+}
+
+void CInboundHandshakes::AddListenSocket(SOCKET hSocket, bool fWhitelisted)
+{
+    vListenSockets.emplace_back(hSocket, fWhitelisted);
+}
+
+bool CInboundHandshakes::HasListenSockets() const
+{
+    return !vListenSockets.empty();
+}
+
+size_t CInboundHandshakes::GetPendingCount() const
+{
+    return nPendingCount;
+}
+
+void CInboundHandshakes::Close(std::list<Pending>::iterator it, const std::string& strReason, bool fFailed)
+{
+    LogPrint("net", "connection from %s dropped: %s\n", it->addr.ToString(), strReason);
+    const CAddress addr = it->addr;
+    const bool fWhitelisted = it->fWhitelisted;
+    SSL_free(it->ssl);
+    CloseSocket(it->hSocket);
+    lPending.erase(it);
+    nPendingCount = lPending.size();
+    if (fFailed) {
+        RecordHandshakeFailure(addr, fWhitelisted);
+    }
+}
+
+void CInboundHandshakes::RecordHandshakeFailure(const CAddress& addr, bool fWhitelisted)
+{
+    // Tor connections all arrive from a local address and can't be told
+    // apart, and whitelisted ones are trusted. Routability is judged on the
+    // address failures are held against, which an IPv6 address carrying an
+    // IPv4 one hands to that IPv4 address.
+    if (fOnion || fWhitelisted ||
+        (fExemptUnroutable && !CHandshakeFailureTracker::GetFailureAddress(addr).IsRoutable())) {
+        return;
+    }
+    const int64_t nNow = GetSteadyMillis();
+    const CSubNet refuse = failureTracker.RecordFailure(addr, nNow);
+    if (!refuse.IsValid()) {
+        return;
+    }
+    LogPrint("net", "refusing inbound connections from %s for %d minutes: its TLS handshakes kept failing\n",
+             refuse.ToString(), HANDSHAKE_REFUSAL_SECONDS / 60);
+    mapRefused[refuse] = nNow + int64_t{HANDSHAKE_REFUSAL_SECONDS} * 1000;
+
+    // Keep the list bounded: expired ranges go first, then those that
+    // expire soonest.
+    static const size_t MAX_REFUSED_RANGES = 4096;
+    if (mapRefused.size() > MAX_REFUSED_RANGES) {
+        for (auto it = mapRefused.begin(); it != mapRefused.end();) {
+            if (it->second <= nNow) {
+                it = mapRefused.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        while (mapRefused.size() > MAX_REFUSED_RANGES) {
+            auto soonest = std::min_element(mapRefused.begin(), mapRefused.end(),
+                [](const std::pair<const CSubNet, int64_t>& a, const std::pair<const CSubNet, int64_t>& b) {
+                    return a.second < b.second;
+                });
+            mapRefused.erase(soonest);
+        }
+    }
+}
+
+bool CInboundHandshakes::IsRefused(const CNetAddr& addrIn, int64_t nNow)
+{
+    // Only an address, or for IPv6 its /64, is ever refused, so two exact
+    // lookups answer this.
+    const CNetAddr addr = CHandshakeFailureTracker::GetFailureAddress(addrIn);
+    std::vector<CSubNet> vRanges{CSubNet(addr)};
+    if (addr.IsIPv6()) {
+        vRanges.emplace_back(addr, 64);
+    }
+    for (const CSubNet& range : vRanges) {
+        auto it = mapRefused.find(range);
+        if (it == mapRefused.end()) {
+            continue;
+        }
+        if (it->second <= nNow) {
+            mapRefused.erase(it);
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+void CInboundHandshakes::CloseAll()
+{
+    while (!lPending.empty()) {
+        Close(lPending.begin(), "the node is stopping");
+    }
+}
+
+void CInboundHandshakes::Accept(SOCKET hListenSocket, bool fListenWhitelisted)
+{
+    struct sockaddr_storage sockaddr;
+    socklen_t len = sizeof(sockaddr);
+    SOCKET hSocket = accept(hListenSocket, (struct sockaddr*)&sockaddr, &len);
+    if (hSocket == INVALID_SOCKET) {
+        const int nErr = WSAGetLastError();
+        if (nErr == WSAEWOULDBLOCK) {
+            return;
+        }
+#ifdef WIN32
+        const bool fClientGone = nErr == WSAECONNABORTED || nErr == WSAECONNRESET;
+#else
+        // accept(2) may also report the network error of a connection that
+        // failed while queued; it is to be retried like the others.
+        const bool fClientGone = nErr == ECONNABORTED || nErr == ECONNRESET || nErr == EPROTO ||
+                                 nErr == ENETDOWN || nErr == ENETUNREACH || nErr == EHOSTDOWN ||
+                                 nErr == EHOSTUNREACH || nErr == ENOPROTOOPT || nErr == EOPNOTSUPP
+#ifdef ENONET
+                                 || nErr == ENONET
+#endif
+                                 ;
+#endif
+        if (fClientGone) {
+            // The client left before it was accepted; nothing is wrong here.
+            LogPrint("net", "socket error accept failed: %s\n", NetworkErrorString(nErr));
+            return;
+        }
+        // Out of descriptors or memory, for instance. The listener stays
+        // ready, so pause rather than spin, and say so at most every 10 s.
+        const int64_t nNow = GetSteadyMillis();
+        if (nNow - nLastAcceptErrorLog >= 10000) {
+            LogPrintf("socket error accept failed: %s\n", NetworkErrorString(nErr));
+            nLastAcceptErrorLog = nNow;
+        }
+        MilliSleep(100);
+        return;
+    }
+
+    CAddress addr;
+    if (!addr.SetSockAddr((const struct sockaddr*)&sockaddr)) {
+        LogPrintf("Warning: Unknown socket family\n");
+    }
+    const bool whitelisted = fListenWhitelisted || CNode::IsWhitelistedRange(addr);
+
+    if (ShouldExemptInboundFromTls(addr, fOnion)) {
+        // A -plaintextpeer connection has no handshake to wait for.
+        CreateNodeFromAcceptedSocket(hSocket, whitelisted, addr, fOnion);
+        return;
+    }
+
+    if (!whitelisted && IsRefused(addr, GetSteadyMillis())) {
+        LogPrint("net", "connection from %s refused: its recent TLS handshakes kept failing\n", addr.ToString());
+        CloseSocket(hSocket);
+        return;
+    }
+
+    // Whitelisted connections have a pool of their own, so others can't
+    // push them out. Tor connections are all one pool: they arrive from a
+    // local address, which may be whitelisted. The pool decides first, as it
+    // costs nothing, before admission looks at the peers.
+    const bool fWhitelistedPool = !fOnion && whitelisted;
+    std::vector<std::list<Pending>::iterator> vPool;
+    std::vector<PendingHandshakeInfo> vInfo;
+    for (auto it = lPending.begin(); it != lPending.end(); ++it) {
+        if (fOnion || it->fWhitelisted == fWhitelistedPool) {
+            vPool.push_back(it);
+            vInfo.push_back(PendingHandshakeInfo{it->group, it->nTimeAdmitted});
+        }
+    }
+    std::vector<unsigned char> group = addr.GetGroup(addrman.m_asmap);
+    const PendingHandshakeRoom room = ChoosePendingHandshakeRoom(
+        vInfo, group, GetSteadyMillis(), fWhitelistedPool ? nMaxPendingWhitelisted : nMaxPending,
+        nMinEvictAgeMillis);
+    if (!room.fAdmit) {
+        LogPrint("net", "connection from %s dropped: its handshakes are full, and none has waited long enough to be pushed out\n", addr.ToString());
+        CloseSocket(hSocket);
+        return;
+    }
+
+    int nPendingFromIP = 0;
+    for (const Pending& pending : lPending) {
+        if (SameNetAddr(pending.addr, addr)) {
+            nPendingFromIP++;
+        }
+    }
+    if (!AdmitInboundConnection(hSocket, whitelisted, addr, fOnion, -1, 0, nPendingFromIP, true)) {
+        return;
+    }
+    if (room.nEvict >= 0) {
+        Close(vPool[room.nEvict], "pushed out by a newer connection while handshakes were full");
+    }
+
+    SSL* ssl = SSL_new(tls_ctx_server);
+    if (!ssl || SSL_set_fd(ssl, hSocket) != 1) {
+        LogPrint("tls", "TLS: could not start a handshake with %s: %s\n", addr.ToString(), TlsErrorString(ERR_get_error()));
+        if (ssl) {
+            SSL_free(ssl);
+        }
+        CloseSocket(hSocket);
+        return;
+    }
+    SSL_set_accept_state(ssl);
+
+    const int64_t nNow = GetSteadyMillis();
+    lPending.push_back(Pending{hSocket, ssl, addr, std::move(group), whitelisted,
+                               false, true, nNow, nNow + nTimeoutMillis});
+    nPendingCount = lPending.size();
+    LogPrint("tls", "TLS: accepting connection from %s\n", addr.ToString());
+}
+
+void CInboundHandshakes::Advance(std::list<Pending>::iterator it)
+{
+    ERR_clear_error();
+    const int nRet = SSL_accept(it->ssl);
+    if (nRet == 1) {
+        // From here on it is no longer a pending handshake.
+        const Pending pending = *it;
+        lPending.erase(it);
+        nPendingCount = lPending.size();
+        tlsmanager.logAcceptedConnection(pending.ssl, pending.addr);
+        AddInboundNode(pending.hSocket, pending.ssl, pending.fWhitelisted, pending.addr, fOnion, -1, 0, true);
+        return;
+    }
+
+    const int nErr = SSL_get_error(it->ssl, nRet);
+    if (nErr == SSL_ERROR_WANT_READ) {
+        it->fWantWrite = false;
+    } else if (nErr == SSL_ERROR_WANT_WRITE) {
+        it->fWantWrite = true;
+    } else {
+        LogPrint("tls", "TLS: handshake with %s failed: %s\n", it->addr.ToString(), TlsErrorString(ERR_get_error()));
+        Close(it, "its TLS handshake failed", true);
+    }
+}
+
+void CInboundHandshakes::RunOnce(int nWaitMillis)
+{
+    fd_set fdsetRecv;
+    fd_set fdsetSend;
+    FD_ZERO(&fdsetRecv);
+    FD_ZERO(&fdsetSend);
+    SOCKET hSocketMax = 0;
+    bool fHaveFds = false;
+    for (const auto& listen : vListenSockets) {
+        FD_SET(listen.first, &fdsetRecv);
+        hSocketMax = std::max(hSocketMax, listen.first);
+        fHaveFds = true;
+    }
+    for (Pending& pending : lPending) {
+        FD_SET(pending.hSocket, pending.fWantWrite ? &fdsetSend : &fdsetRecv);
+        hSocketMax = std::max(hSocketMax, pending.hSocket);
+        fHaveFds = true;
+        pending.fNew = false;
+    }
+
+    struct timeval timeout;
+    timeout.tv_sec = nWaitMillis / 1000;
+    timeout.tv_usec = (nWaitMillis % 1000) * 1000;
+    if (select(fHaveFds ? hSocketMax + 1 : 0, &fdsetRecv, &fdsetSend, nullptr, &timeout) == SOCKET_ERROR) {
+        if (fHaveFds) {
+            LogPrintf("socket select error %s\n", NetworkErrorString(WSAGetLastError()));
+        }
+        FD_ZERO(&fdsetRecv);
+        FD_ZERO(&fdsetSend);
+        // Some systems fail at once with nothing to wait on.
+        MilliSleep(std::min(nWaitMillis, 50));
+    }
+
+    for (const auto& listen : vListenSockets) {
+        if (FD_ISSET(listen.first, &fdsetRecv)) {
+            Accept(listen.first, listen.second);
+        }
+    }
+
+    // Each ready handshake takes one step, which never waits. A handshake
+    // past its deadline is dropped whether or not the client is still
+    // sending, so trickling data can't keep it alive. After a stall on this
+    // side, such as a long wait for cs_main, handshakes that expired during
+    // it aren't held against their clients.
+    static const int64_t STALL_MILLIS = 5000;
+    int64_t nNow = GetSteadyMillis();
+    if (nNow - nLastPassEndMillis > nWaitMillis + STALL_MILLIS) {
+        nLastStallEndMillis = nNow;
+    }
+    for (auto it = lPending.begin(); it != lPending.end();) {
+        const auto next = std::next(it);
+        if (!it->fNew) {
+            if (nNow >= it->nDeadline) {
+                Close(it, "its TLS handshake took too long", it->nDeadline > nLastStallEndMillis);
+            } else if (FD_ISSET(it->hSocket, it->fWantWrite ? &fdsetSend : &fdsetRecv)) {
+                Advance(it);
+                // Adding a finished connection can wait for cs_main; the
+                // handshakes after it are judged by the time it finished.
+                const int64_t nAfter = GetSteadyMillis();
+                if (nAfter - nNow > STALL_MILLIS) {
+                    nLastStallEndMillis = nAfter;
+                }
+                nNow = nAfter;
+            }
+        }
+        it = next;
+    }
+    nLastPassEndMillis = GetSteadyMillis();
+}
+
+void CInboundHandshakes::Run()
+{
+    // However the thread ends, its pending connections are closed.
+    struct CloseOnExit {
+        CInboundHandshakes& handshakes;
+        ~CloseOnExit()
+        {
+            handshakes.CloseAll();
+        }
+    } closeOnExit{*this};
+
+    while (true) {
+        boost::this_thread::interruption_point();
+        RunOnce(200);
+    }
+}
+
+// Created once and never deleted: a node whose startup fails stops without
+// waiting for its threads, so one may still be using its object at exit.
+static CInboundHandshakes* g_pClearnetHandshakes = nullptr;
+static CInboundHandshakes* g_pOnionHandshakes = nullptr;
+
+void StartInboundHandshakeThreads(boost::thread_group& threadGroup)
+{
+    if (g_pClearnetHandshakes) {
+        return;
+    }
+    g_pClearnetHandshakes = new CInboundHandshakes(false);
+    g_pOnionHandshakes = new CInboundHandshakes(true);
+    for (const ListenSocket& hListenSocket : vhListenSocket) {
+        CInboundHandshakes* pHandshakes = hListenSocket.onion ? g_pOnionHandshakes : g_pClearnetHandshakes;
+        pHandshakes->AddListenSocket(hListenSocket.socket, hListenSocket.whitelisted);
+    }
+    for (CInboundHandshakes* pHandshakes : {g_pClearnetHandshakes, g_pOnionHandshakes}) {
+        if (!pHandshakes->HasListenSockets()) {
+            continue;
+        }
+        // TraceThread calls its function without arguments, so the object
+        // is bound in first.
+        CScheduler::Function thread = boost::bind(&CInboundHandshakes::Run, pHandshakes);
+        threadGroup.create_thread(boost::bind(&TraceThread<CScheduler::Function>,
+                                              pHandshakes == g_pOnionHandshakes ? "tortlsaccept" : "tlsaccept", thread));
+    }
+}
 
 void ThreadSocketHandler()
 {
@@ -2168,11 +2811,9 @@ void ThreadSocketHandler()
         SOCKET hSocketMax = 0;
         bool have_fds = false;
 
-        BOOST_FOREACH(const ListenSocket& hListenSocket, vhListenSocket) {
-            FD_SET(hListenSocket.socket, &fdsetRecv);
-            hSocketMax = max(hSocketMax, hListenSocket.socket);
-            have_fds = true;
-        }
+        // The listening sockets belong to the handshake threads (see
+        // CInboundHandshakes): this thread only serves established peers, so
+        // no client, however slow its handshake, can hold it up.
 
         {
             LOCK(cs_vNodes);
@@ -2222,17 +2863,6 @@ void ThreadSocketHandler()
             FD_ZERO(&fdsetSend);
             // The timeout may have been modified by select(), even on failure.
             MilliSleep(50);
-        }
-
-        //
-        // Accept new connections
-        //
-        BOOST_FOREACH(const ListenSocket& hListenSocket, vhListenSocket)
-        {
-            if (hListenSocket.socket != INVALID_SOCKET && FD_ISSET(hListenSocket.socket, &fdsetRecv))
-            {
-                AcceptConnection(hListenSocket);
-            }
         }
 
         //
@@ -2980,7 +3610,7 @@ void ThreadI2PAcceptIncoming()
         }
 
         CreateNodeFromAcceptedSocket(conn.sock->Release(), false,
-                                     CAddress{conn.me, NODE_NETWORK}, CAddress{conn.peer, NODE_NETWORK},
+                                     CAddress{conn.peer, NODE_NETWORK},
                                      /* fOnionListener */ false);
     }
 }
@@ -3182,7 +3812,7 @@ void ThreadI2PPoolAcceptIncoming(size_t idx)
         }
 
         CreateNodeFromAcceptedSocket(conn.sock->Release(), false,
-                                     CAddress{conn.me, NODE_NETWORK}, CAddress{conn.peer, NODE_NETWORK},
+                                     CAddress{conn.peer, NODE_NETWORK},
                                      /* fOnionListener */ false,
                                      /* i2p_pool_idx */ (int)idx,
                                      /* i2p_pool_generation */ generation);
@@ -3449,8 +4079,9 @@ unsigned short GetOnionListenPort()
 // any other loopback-connecting process (or from each other) by source IP
 // alone. Binds an OS-assigned ephemeral port, since nothing outside this
 // process ever needs to know it. Must be called during single-threaded
-// startup, before ThreadSocketHandler begins iterating vhListenSocket -
-// concurrent pushes from a later Tor-control callback would race that scan.
+// startup, before StartNode hands the listening sockets to the handshake
+// threads - a listener pushed later from a Tor-control callback would never
+// be served.
 bool BindOnionListenPort(string& strError)
 {
     if (nOnionListenPort != 0)
@@ -3749,6 +4380,13 @@ bool StartNode(boost::thread_group& threadGroup, CScheduler& scheduler)
         LogPrintf("DNS seeding disabled\n");
     else
         threadGroup.create_thread(boost::bind(&TraceThread<void (*)()>, "dnsseed", &ThreadDNSAddressSeed));
+
+    // Settle -tlsvalidate before the threads that read it start.
+    CNode::GetTlsValidate();
+
+    // Finish the TLS handshakes of accepted connections, so a client that is
+    // slow or silent during its handshake never holds up the socket thread.
+    StartInboundHandshakeThreads(threadGroup);
 
     // Send and receive from sockets, accept connections
     threadGroup.create_thread(boost::bind(&TraceThread<void (*)()>, "net", &ThreadSocketHandler));

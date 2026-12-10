@@ -1457,15 +1457,32 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     }
     if (nI2PPoolMinReserve > nI2PPoolMaxSize)
         nI2PPoolMinReserve = nI2PPoolMaxSize;
-    // The reserved Tor outbound slots (see -toroutbound) are sockets on top of nMaxConnections, so
-    // they count against the descriptor budget too.
-    nMaxConnections = std::max(std::min(nMaxConnections, (int)(FD_SETSIZE - nBind - MIN_CORE_FILEDESCRIPTORS - nTorOutbound)), 0);
-    int nFD = RaiseFileDescriptorLimit(nMaxConnections + MIN_CORE_FILEDESCRIPTORS + nTorOutbound);
+    // The reserved Tor outbound slots (see -toroutbound) and the inbound connections still in their
+    // TLS handshake are sockets on top of nMaxConnections, so they count against the descriptor
+    // budget too. Handshakes are reserved for only the listeners the node will have.
+    const bool fListenClearnet = GetBoolArg("-listen", DEFAULT_LISTEN);
+    // The Tor listener is bound whenever -listenonion is set, even with -listen=0.
+    const bool fListenTor = GetBoolArg("-listenonion", DEFAULT_LISTEN_ONION);
+    int nPendingHandshakeSockets = 0;
+    if (fListenClearnet) {
+        nPendingHandshakeSockets += MAX_PENDING_CLEARNET_HANDSHAKES + MAX_PENDING_WHITELISTED_HANDSHAKES;
+    }
+    if (fListenTor) {
+        nPendingHandshakeSockets += MAX_PENDING_ONION_HANDSHAKES;
+    }
+    const int nExtraSockets = nTorOutbound + nPendingHandshakeSockets;
+    nMaxConnections = std::max(std::min(nMaxConnections, (int)(FD_SETSIZE - nBind - MIN_CORE_FILEDESCRIPTORS - nExtraSockets)), 0);
+    int nFD = RaiseFileDescriptorLimit(nMaxConnections + MIN_CORE_FILEDESCRIPTORS + nExtraSockets);
     //fprintf(stderr,"nMaxConnections %d FD_SETSIZE.%d nBind.%d expr.%d \n",nMaxConnections,FD_SETSIZE,nBind,(int)(FD_SETSIZE - nBind - MIN_CORE_FILEDESCRIPTORS));
     if (nFD < MIN_CORE_FILEDESCRIPTORS)
         return InitError(_("Not enough file descriptors available."));
-    if (nFD - MIN_CORE_FILEDESCRIPTORS - nTorOutbound < nMaxConnections)
-        nMaxConnections = std::max(nFD - MIN_CORE_FILEDESCRIPTORS - nTorOutbound, 0);
+    if (nFD - MIN_CORE_FILEDESCRIPTORS - nExtraSockets < nMaxConnections) {
+        nMaxConnections = std::max(nFD - MIN_CORE_FILEDESCRIPTORS - nExtraSockets, 0);
+    }
+    if ((fListenClearnet || fListenTor) && nMaxConnections <= MAX_OUTBOUND_CONNECTIONS) {
+        LogPrintf("Warning: only %d connections are allowed, and %d are kept for outbound peers, so no inbound connection will be accepted\n",
+                  nMaxConnections, MAX_OUTBOUND_CONNECTIONS);
+    }
     if (bOverrideMaxConnections==true)
     {
         //fprintf(stderr,"init: GUI config override maxconnections=%d\n",nMaxConnections);
@@ -3251,9 +3268,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
 #if ENABLE_EMBEDDED_TOR
         StartEmbeddedTor(threadGroup);
 #endif
-        // Must happen here, before StartNode() below starts ThreadSocketHandler
-        // scanning vhListenSocket - binding this later (e.g. lazily from a Tor
-        // control callback, which runs on its own thread) would race that scan.
+        // Must happen here, before StartNode() below hands the listening
+        // sockets to the handshake threads - a listener bound later (e.g.
+        // lazily from a Tor control callback, which runs on its own thread)
+        // would never be served.
         std::string strOnionBindError;
         if (!BindOnionListenPort(strOnionBindError)) {
             LogPrintf("Warning: %s -- Tor hidden service inbound peers will be "

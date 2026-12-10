@@ -42,7 +42,10 @@ public:
         const std::vector<boost::filesystem::path>& trustedDirs);
 
      bool prepareCredentials();
+     //! Runs a server TLS handshake to completion, waiting on the socket.
      SSL* accept(SOCKET hSocket, const CAddress& addr, unsigned long& err_code);
+     //! Logs a server handshake that has completed.
+     void logAcceptedConnection(SSL* ssl, const CAddress& addr);
      int threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fdsetSend);
      bool initialize();
 };

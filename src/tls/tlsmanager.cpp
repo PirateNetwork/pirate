@@ -9,6 +9,9 @@
 #include <boost/filesystem.hpp>
 #include <boost/thread.hpp>
 
+#include <algorithm>
+#include <chrono>
+
 #include "tlsmanager.h"
 #include "utiltls.h"
 #include "random.h"
@@ -16,6 +19,15 @@
 using namespace std;
 namespace tls
 {
+
+//! The text of an OpenSSL error code. ERR_error_string(code, NULL) writes into
+//! one buffer shared by every thread, and handshakes run on several.
+static std::string TlsErrorString(unsigned long nCode)
+{
+    char buffer[256];
+    ERR_error_string_n(nCode, buffer, sizeof(buffer));
+    return buffer;
+}
 
 // this is the 'dh crypto environment' to be shared between two peers and it is meant to be public, therefore
 // it is OK to hard code it (or as an alternative to read it from a file)
@@ -184,13 +196,19 @@ int tlsCertVerificationCallback(int preverify_ok, X509_STORE_CTX* chainContext)
  * @param eRoutine a SSLConnectionRoutine value which determines the type of the event.
  * @param hSocket
  * @param ssl pointer to an SSL instance.
- * @param timeoutSec timeout in seconds.
+ * @param timeoutSec the longest the whole call may take, in seconds. A peer
+ *        that sends its handshake a little at a time can't extend it.
  * @return int returns nError corresponding to the connection event.
+ *
+ * The call gives up early, failing, when its thread is asked to stop.
+ * SSL_SHUTDOWN makes a single attempt and never waits; see below.
  */
 int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl, int timeoutSec, unsigned long& err_code)
 {
     int retOp = 0;
     err_code = 0;
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
 
     while (true) {
         // clear the current thread's error queue
@@ -200,10 +218,9 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
             case SSL_CONNECT:
             {
                 retOp = SSL_connect(ssl);
-                if (retOp == 0)
-                {
+                if (retOp == 0) {
                     err_code = ERR_get_error();
-                    const char* error_str = ERR_error_string(err_code, NULL);
+                    const std::string error_str = TlsErrorString(err_code);
                     LogPrint("tls", "TLS: WARNING: %s: %s():%d - SSL_CONNECT err: %s\n",
                         __FILE__, __func__, __LINE__, error_str);
                     return -1;
@@ -214,10 +231,9 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
             case SSL_ACCEPT:
             {
                 retOp = SSL_accept(ssl);
-                if (retOp == 0)
-                {
+                if (retOp == 0) {
                     err_code = ERR_get_error();
-                    const char* error_str = ERR_error_string(err_code, NULL);
+                    const std::string error_str = TlsErrorString(err_code);
                     LogPrint("tls", "TLS: WARNING: %s: %s():%d - SSL_ACCEPT err: %s\n",
                         __FILE__, __func__, __LINE__, error_str);
                     return -1;
@@ -227,15 +243,16 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
 
             case SSL_SHUTDOWN:
             {
-                if (hSocket != INVALID_SOCKET)
-                {
+                // Only built for the log. Several threads close connections,
+                // so this uses no shared buffer as inet_ntoa does.
+                if (hSocket != INVALID_SOCKET && LogAcceptCategory("tls")) {
                     std::string disconnectedPeer("no info");
-                    struct sockaddr_in addr;
+                    struct sockaddr_storage addr;
                     socklen_t serv_len = sizeof(addr);
-                    int ret = getpeername(hSocket, (struct sockaddr *)&addr, &serv_len);
-                    if (ret == 0)
-                    {
-                        disconnectedPeer = std::string(inet_ntoa(addr.sin_addr)) + ":" + std::to_string(ntohs(addr.sin_port));
+                    CService peer;
+                    if (getpeername(hSocket, (struct sockaddr *)&addr, &serv_len) == 0 &&
+                        peer.SetSockAddr((const struct sockaddr *)&addr)) {
+                        disconnectedPeer = peer.ToString();
                     }
                     LogPrint("tls", "TLS: shutting down fd=%d, peer=%s\n", hSocket, disconnectedPeer);
                 }
@@ -248,24 +265,21 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
         }
 
         if (eRoutine == SSL_SHUTDOWN) {
-            if (retOp == 0)
-            {
+            if (retOp == 0) {
                 LogPrint("tls", "TLS: WARNING: %s: %s():%d - SSL_SHUTDOWN: The close_notify was sent but the peer did not send it back yet.\n",
                         __FILE__, __func__, __LINE__);
                 // do not call SSL_get_error() because it may misleadingly indicate an error even though no error occurred.
-                break;
-            }
-            else
-            if (retOp == 1)
-            {
+            } else if (retOp == 1) {
                 LogPrint("tls", "TLS: %s: %s():%d - SSL_SHUTDOWN completed\n", __FILE__, __func__, __LINE__);
-                break;
+            } else {
+                LogPrint("tls", "TLS: %s: %s():%d - SSL_SHUTDOWN could not send the close_notify now; closing without it\n", __FILE__, __func__, __LINE__);
             }
-            else
-            {
-                LogPrint("tls", "TLS: %s: %s():%d - SSL_SHUTDOWN failed\n", __FILE__, __func__, __LINE__);
-                // the error will be read afterwards
-            }
+            // One attempt only. The socket is closed right after, so the
+            // close_notify is a courtesy. Waiting to send it would let a peer
+            // that stopped reading, leaving no room in the socket's send
+            // buffer, hold the caller, often the socket thread, for the
+            // whole timeout.
+            break;
         } else {
             if (retOp == 1)
             {
@@ -279,7 +293,7 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
 
         if (sslErr != SSL_ERROR_WANT_READ && sslErr != SSL_ERROR_WANT_WRITE) {
             err_code = ERR_get_error();
-            const char* error_str = ERR_error_string(err_code, NULL);
+            const std::string error_str = TlsErrorString(err_code);
             LogPrint("tls", "TLS: WARNING: %s: %s():%d - routine(%d), sslErr[0x%x], retOp[%d], errno[0x%x], lib[0x%x], func[0x%x], reas[0x%x]-> err: %s\n",
                 __FILE__, __func__, __LINE__,
                 eRoutine, sslErr, retOp, errno, ERR_GET_LIB(err_code), ERR_GET_FUNC(err_code), ERR_GET_REASON(err_code), error_str);
@@ -287,42 +301,55 @@ int TLSManager::waitFor(SSLConnectionRoutine eRoutine, SOCKET hSocket, SSL* ssl,
             break;
         }
 
-        fd_set socketSet;
-        FD_ZERO(&socketSet);
-        FD_SET(hSocket, &socketSet);
-
-        struct timeval timeout = {timeoutSec, 0};
-
-        if (sslErr == SSL_ERROR_WANT_READ) {
-            int result = select(hSocket + 1, &socketSet, NULL, NULL, &timeout);
-            if (result == 0) {
-                LogPrint("tls", "TLS: ERROR: %s: %s():%d - WANT_READ timeout on %s\n", __FILE__, __func__, __LINE__,
-                    (eRoutine == SSL_CONNECT ? "SSL_CONNECT" :
-                        (eRoutine == SSL_ACCEPT ? "SSL_ACCEPT" : "SSL_SHUTDOWN" )));
-                err_code = SELECT_TIMEDOUT;
-                retOp = -1;
-                break;
-            } else if (result == -1) {
-                LogPrint("tls", "TLS: ERROR: %s: %s: WANT_READ ssl_err_code: 0x%x; errno: %s\n",
-                    __FILE__, __func__, sslErr, strerror(errno));
-                retOp = -1;
+        // Wait for the socket until the deadline, in short slices so a thread
+        // asked to stop gives up promptly.
+        const bool fWantRead = sslErr == SSL_ERROR_WANT_READ;
+        const char* strWant = fWantRead ? "WANT_READ" : "WANT_WRITE";
+        int result = 0;
+        bool fInterrupted = false;
+        while (true) {
+            const int64_t nRemainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (nRemainingMs <= 0) {
                 break;
             }
-        } else {
-            int result = select(hSocket + 1, NULL, &socketSet, NULL, &timeout);
-            if (result == 0) {
-                LogPrint("tls", "TLS: ERROR: %s: %s():%d - WANT_WRITE timeout on %s\n", __FILE__, __func__, __LINE__,
-                    (eRoutine == SSL_CONNECT ? "SSL_CONNECT" :
-                        (eRoutine == SSL_ACCEPT ? "SSL_ACCEPT" : "SSL_SHUTDOWN" )));
-                err_code = SELECT_TIMEDOUT;
-                retOp = -1;
-                break;
-            } else if (result == -1) {
-                LogPrint("tls", "TLS: ERROR: %s: %s: WANT_WRITE ssl_err_code: 0x%x; errno: %s\n",
-                    __FILE__, __func__, sslErr, strerror(errno));
-                retOp = -1;
+            if (boost::this_thread::interruption_requested()) {
+                fInterrupted = true;
                 break;
             }
+            const int64_t nSliceMs = std::min<int64_t>(nRemainingMs, 200);
+            // Assigned field by field: tv_usec is narrower than long on some
+            // platforms, which brace initialization rejects.
+            struct timeval timeout;
+            timeout.tv_sec = nSliceMs / 1000;
+            timeout.tv_usec = (nSliceMs % 1000) * 1000;
+            fd_set socketSet;
+            FD_ZERO(&socketSet);
+            FD_SET(hSocket, &socketSet);
+            result = select(hSocket + 1, fWantRead ? &socketSet : NULL, fWantRead ? NULL : &socketSet, NULL, &timeout);
+            if (result != 0) {
+                break;
+            }
+        }
+
+        if (fInterrupted) {
+            LogPrint("tls", "TLS: %s: %s():%d - %s abandoned, the thread is stopping\n", __FILE__, __func__, __LINE__,
+                eRoutine == SSL_CONNECT ? "SSL_CONNECT" : "SSL_ACCEPT");
+            retOp = -1;
+            break;
+        }
+        if (result == 0) {
+            LogPrint("tls", "TLS: ERROR: %s: %s():%d - %s timeout on %s\n", __FILE__, __func__, __LINE__, strWant,
+                eRoutine == SSL_CONNECT ? "SSL_CONNECT" : "SSL_ACCEPT");
+            err_code = SELECT_TIMEDOUT;
+            retOp = -1;
+            break;
+        }
+        if (result == -1) {
+            LogPrint("tls", "TLS: ERROR: %s: %s: %s ssl_err_code: 0x%x; errno: %s\n",
+                __FILE__, __func__, strWant, sslErr, strerror(errno));
+            retOp = -1;
+            break;
         }
     }
 
@@ -357,7 +384,7 @@ SSL* TLSManager::connect(SOCKET hSocket, const CAddress& addrConnect, unsigned l
     else
     {
         err_code = ERR_get_error();
-        const char* error_str = ERR_error_string(err_code, NULL);
+        const std::string error_str = TlsErrorString(err_code);
         LogPrint("tls", "TLS: %s: %s():%d - SSL_new failed err: %s\n",
             __FILE__, __func__, __LINE__, error_str);
     }
@@ -531,6 +558,21 @@ bool TLSManager::prepareCredentials()
     return bPrepared;
 }
 /**
+ * @brief log a server handshake that has completed
+ */
+void TLSManager::logAcceptedConnection(SSL* ssl, const CAddress& addr)
+{
+    LogPrintf("TLS: connection from %s has been accepted (tlsv = %s 0x%04x / ssl = %s 0x%x ). Using cipher: %s\n",
+        addr.ToString(), SSL_get_version(ssl), SSL_version(ssl), OpenSSL_version(OPENSSL_VERSION), OpenSSL_version_num(), SSL_get_cipher(ssl));
+
+    STACK_OF(SSL_CIPHER) *sk = SSL_get_ciphers(ssl);
+    for (int i = 0; i < sk_SSL_CIPHER_num(sk); i++) {
+        const SSL_CIPHER *c = sk_SSL_CIPHER_value(sk, i);
+        LogPrint("tls", "TLS: supporting cipher: %s\n", SSL_CIPHER_get_name(c));
+    }
+}
+
+/**
  * @brief accept a TLS connection
  *
  * @param hSocket the TLS socket.
@@ -558,20 +600,13 @@ SSL* TLSManager::accept(SOCKET hSocket, const CAddress& addr, unsigned long& err
     else
     {
         err_code = ERR_get_error();
-        const char* error_str = ERR_error_string(err_code, NULL);
+        const std::string error_str = TlsErrorString(err_code);
         LogPrint("tls", "TLS: %s: %s():%d - SSL_new failed err: %s\n",
             __FILE__, __func__, __LINE__, error_str);
     }
 
     if (bAcceptedTLS) {
-        LogPrintf("TLS: connection from %s has been accepted (tlsv = %s 0x%04x / ssl = %s 0x%x ). Using cipher: %s\n",
-            addr.ToString(), SSL_get_version(ssl), SSL_version(ssl), OpenSSL_version(OPENSSL_VERSION), OpenSSL_version_num(), SSL_get_cipher(ssl));
-
-        STACK_OF(SSL_CIPHER) *sk = SSL_get_ciphers(ssl);
-        for (int i = 0; i < sk_SSL_CIPHER_num(sk); i++) {
-            const SSL_CIPHER *c = sk_SSL_CIPHER_value(sk, i);
-            LogPrint("tls", "TLS: supporting cipher: %s\n", SSL_CIPHER_get_name(c));
-        }
+        logAcceptedConnection(ssl, addr);
     } else {
         LogPrint("tls","TLS: %s: %s():%d - TLS connection from %s failed (err_code 0x%X)\n",
             __FILE__, __func__, __LINE__, addr.ToString(), err_code);
@@ -655,7 +690,7 @@ int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fds
 
                     if (bIsSSL) {
                         unsigned long error = ERR_get_error();
-                        const char* error_str = ERR_error_string(error, NULL);
+                        const std::string error_str = TlsErrorString(error);
                         LogPrint("tls", "TLS: WARNING: %s: %s():%d - SSL_read err: %s\n",
                             __FILE__, __func__, __LINE__, error_str);
                     }
@@ -677,8 +712,9 @@ int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fds
                     if (bIsSSL) {
                         if (nRet != SSL_ERROR_WANT_READ && nRet != SSL_ERROR_WANT_WRITE) // SSL_read() operation has to be repeated because of SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE (https://wiki.openssl.org/index.php/Manual:SSL_read(3)#NOTES)
                         {
-                            if (!pnode->fDisconnect)
-                                LogPrintf("TSL: ERROR: SSL_read %s\n", ERR_error_string(nRet, NULL));
+                            if (!pnode->fDisconnect) {
+                                LogPrintf("TSL: ERROR: SSL_read %s\n", TlsErrorString(nRet));
+                            }
 
                             if (nRet == SSL_ERROR_SYSCALL || nRet == SSL_ERROR_SSL) {
                                 pnode->CloseSocketDisconnect(false);
@@ -687,7 +723,7 @@ int TLSManager::threadSocketHandler(CNode* pnode, fd_set& fdsetRecv, fd_set& fds
                             }
 
                             unsigned long error = ERR_get_error();
-                            const char* error_str = ERR_error_string(error, NULL);
+                            const std::string error_str = TlsErrorString(error);
                             LogPrint("tls", "TLS: WARNING: %s: %s():%d - SSL_read - code[0x%x], err: %s\n",
                                 __FILE__, __func__, __LINE__, nRet, error_str);
 

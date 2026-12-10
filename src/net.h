@@ -38,8 +38,10 @@
 #include "util/strencodings.h"
 #include "util.h"
 
+#include <atomic>
 #include <deque>
 #include <functional>
+#include <list>
 #include <map>
 #include <set>
 #include <stdint.h>
@@ -182,13 +184,202 @@ void SetBannedSetDirty(bool dirty=true);
     //!clean unused entries (if bantime has expired)
 void SweepBanned();
 
+//! Makes an accepted connection a peer, completing its TLS handshake on the
+//! calling thread. For the I2P accept threads, which each wait on their own
+//! session anyway, and for -plaintextpeer connections, which have no
+//! handshake; the listening sockets are otherwise served by CInboundHandshakes.
 void CreateNodeFromAcceptedSocket(SOCKET hSocket,
                                             bool whitelisted,
-                                            const CAddress& addr_bind,
                                             const CAddress& addr,
                                             bool fOnionListener = false,
                                             int i2p_pool_idx = -1,
                                             uint32_t i2p_pool_generation = 0);
+
+//! How many connections may be in their TLS handshake at once on each kind of
+//! listener. A pending handshake costs only a socket and its TLS state, so
+//! many may wait; when a pool is full, a new connection pushes out a pending
+//! one (see SelectPendingHandshakeToEvict).
+//!
+//! Clearnet connections that aren't whitelisted.
+static const int MAX_PENDING_CLEARNET_HANDSHAKES = 128;
+//! Clearnet connections from -whitelist or -whitebind, in a pool of their own
+//! so that other connections can't push them out.
+static const int MAX_PENDING_WHITELISTED_HANDSHAKES = 16;
+//! Connections from the Tor listener.
+static const int MAX_PENDING_ONION_HANDSHAKES = 32;
+//! The sockets pending handshakes may hold, on top of the connection slots.
+static const int MAX_PENDING_INBOUND_HANDSHAKES =
+    MAX_PENDING_CLEARNET_HANDSHAKES + MAX_PENDING_WHITELISTED_HANDSHAKES + MAX_PENDING_ONION_HANDSHAKES;
+//! On clearnet, when every network group holds about as many pending
+//! handshakes as the newcomer's, as when an attacker spreads over many
+//! groups, only a handshake at least this old can be pushed out, and the
+//! newcomer is refused if none is. An honest handshake finishes well within
+//! it, so such a flood never pushes out one in progress. A group holding two
+//! or more beyond the newcomer's loses its oldest whatever its age.
+//!
+//! Tor connections all share one network group, so this doesn't apply to
+//! them: a minimum age would let a few connections per that age keep every
+//! honest one out, where pushing out the oldest at once makes an attacker
+//! outpace honest handshakes as they arrive.
+static const int MIN_PENDING_HANDSHAKE_AGE_MILLIS = 2000;
+
+//! What choosing a pending handshake to push out needs to know of one.
+struct PendingHandshakeInfo {
+    std::vector<unsigned char> group; //!< its network group
+    int64_t nTimeAdmitted;
+};
+
+//! Chooses which pending handshake a new connection pushes out of a full
+//! pool, as an index into vPending, which must not be empty: the oldest of
+//! the network group with the most pending handshakes, ties going to the
+//! group whose oldest is oldest. Connections crowded into a few groups push
+//! out each other, so keeping others out takes many groups.
+size_t SelectPendingHandshakeToEvict(const std::vector<PendingHandshakeInfo>& vPending);
+
+//! What a pool of pending handshakes does with a new connection.
+struct PendingHandshakeRoom {
+    bool fAdmit;
+    int nEvict; //!< the pending handshake to push out first, or -1
+};
+
+//! Decides whether a pool of pending handshakes takes a connection from
+//! newGroup at nNow. A pool with room takes it. A full pool pushes out the
+//! oldest of its most crowded group (see SelectPendingHandshakeToEvict) when
+//! that group holds at least two more than the newcomer's; otherwise only a
+//! handshake at least nMinAgeMillis old, chosen the same way among those,
+//! and with none the connection is refused.
+PendingHandshakeRoom ChoosePendingHandshakeRoom(const std::vector<PendingHandshakeInfo>& vPending,
+                                                const std::vector<unsigned char>& newGroup,
+                                                int64_t nNow,
+                                                size_t nPoolSize,
+                                                int64_t nMinAgeMillis);
+
+//! A clearnet address whose inbound TLS handshakes fail or run out of time
+//! this many times within HANDSHAKE_FAILURE_WINDOW_SECONDS has its inbound
+//! connections refused for HANDSHAKE_REFUSAL_SECONDS. Abuse before a
+//! handshake finishes never reaches the protocol's misbehaviour score, so
+//! nothing else would stop it. Only new inbound connections are refused:
+//! established peers and outbound connections are untouched, so a refusal
+//! can't be used to cut an honest node off from the network.
+static const int HANDSHAKE_FAILURES_BEFORE_REFUSAL = 10;
+static const int HANDSHAKE_FAILURE_WINDOW_SECONDS = 5 * 60;
+static const int HANDSHAKE_REFUSAL_SECONDS = 30 * 60;
+//! An IPv6 /64, which one host can hold whole, is refused as a whole once
+//! that many failures within the window come from at least this many of its
+//! addresses, as from an attacker rotating through it. Each address counts
+//! for at most its share of the failures, so one address failing often and
+//! a few stray failures from others sharing the /64 don't refuse it.
+static const int HANDSHAKE_FAILING_ADDRESSES_PER_SLASH64 = 3;
+
+//! Counts failed inbound TLS handshakes, per address and per IPv6 /64.
+class CHandshakeFailureTracker
+{
+public:
+    //! The address a failure is held against. An IPv6 address carrying an
+    //! IPv4 one (NAT64, 6to4, Teredo) is the IPv4 address: such addresses
+    //! share /64s across unrelated hosts, or give one host many /64s.
+    static CNetAddr GetFailureAddress(const CNetAddr& addr);
+
+    CHandshakeFailureTracker(int nFailuresBeforeRefusal,
+                             int64_t nWindowMillis,
+                             int nAddressesPerSlash64 = HANDSHAKE_FAILING_ADDRESSES_PER_SLASH64,
+                             size_t nMaxSources = 4096);
+    //! Records a failure from addr at nNow. Returns the range to refuse once
+    //! failures are frequent enough: the address, or the IPv6 /64 holding it
+    //! once enough of its addresses have failed. Otherwise an invalid range.
+    CSubNet RecordFailure(const CNetAddr& addr, int64_t nNow);
+    size_t GetSourceCount() const;
+
+private:
+    void Prune(int64_t nNow);
+
+    const size_t nFailuresBeforeRefusal;
+    const int64_t nWindowMillis;
+    const size_t nAddressesPerSlash64;
+    const size_t nMaxSources;
+    std::map<CSubNet, std::deque<int64_t>> mapAddressFailures;
+    std::map<CSubNet, std::map<CNetAddr, std::deque<int64_t>>> mapSlash64Failures;
+};
+
+//! Accepts connections on its listening sockets and runs their TLS handshakes
+//! without ever waiting on one: each pending handshake takes a step whenever
+//! its socket is ready, until it completes, fails, or reaches its deadline.
+//! StartNode runs one on its own thread for the clearnet listeners and one
+//! for the Tor listener, so a slow, silent or flooding client holds up
+//! neither established peers nor the other kind of listener.
+class CInboundHandshakes
+{
+public:
+    //! A negative nMaxPending or nMinEvictAgeMillis takes the default for the
+    //! kind of listener. fExemptUnroutable keeps addresses that aren't
+    //! routable on the internet (loopback, private and shared ranges, where
+    //! a proxy or health checker may sit) from being refused for failed
+    //! handshakes; tests connecting over loopback clear it.
+    explicit CInboundHandshakes(bool fOnion,
+                                int nMaxPending = -1,
+                                int nMaxPendingWhitelisted = MAX_PENDING_WHITELISTED_HANDSHAKES,
+                                int nTimeoutSeconds = DEFAULT_CONNECT_TIMEOUT / 1000,
+                                int nMinEvictAgeMillis = -1,
+                                int nFailuresBeforeRefusal = HANDSHAKE_FAILURES_BEFORE_REFUSAL,
+                                bool fExemptUnroutable = true);
+    //! Closes every pending connection. The listening sockets aren't its own.
+    ~CInboundHandshakes();
+
+    void AddListenSocket(SOCKET hSocket, bool fWhitelisted);
+    bool HasListenSockets() const;
+    //! Waits up to nWaitMillis for a socket to be ready, then accepts new
+    //! connections, advances ready handshakes and drops expired ones.
+    void RunOnce(int nWaitMillis);
+    //! Calls RunOnce until the thread is interrupted, then closes every
+    //! pending connection.
+    void Run();
+    void CloseAll();
+    size_t GetPendingCount() const;
+
+private:
+    struct Pending {
+        SOCKET hSocket;
+        SSL* ssl;
+        CAddress addr;
+        std::vector<unsigned char> group;
+        bool fWhitelisted;
+        bool fWantWrite; //!< the handshake waits for room to write, not for data
+        bool fNew;       //!< accepted during this pass, so not in its select() sets
+        int64_t nTimeAdmitted;
+        int64_t nDeadline;
+    };
+
+    void Accept(SOCKET hListenSocket, bool fListenWhitelisted);
+    void Advance(std::list<Pending>::iterator it);
+    //! fFailed: the client's handshake failed or ran out of time, which
+    //! counts toward refusing its address.
+    void Close(std::list<Pending>::iterator it, const std::string& strReason, bool fFailed = false);
+    void RecordHandshakeFailure(const CAddress& addr, bool fWhitelisted);
+    //! Whether addr's inbound connections are refused for failed handshakes.
+    bool IsRefused(const CNetAddr& addr, int64_t nNow);
+
+    const bool fOnion;
+    const int nMaxPending;
+    const int nMaxPendingWhitelisted;
+    const int64_t nTimeoutMillis;
+    const int64_t nMinEvictAgeMillis;
+    const bool fExemptUnroutable;
+    CHandshakeFailureTracker failureTracker;
+    //! Ranges refused for failed handshakes, and until when (steady clock).
+    std::map<CSubNet, int64_t> mapRefused;
+    //! When the last pass ended, and when the last stall on this side ended,
+    //! such as a long wait for cs_main: a handshake whose deadline passed
+    //! during a stall isn't held against its client.
+    int64_t nLastPassEndMillis = 0;
+    int64_t nLastStallEndMillis = 0;
+    int64_t nLastAcceptErrorLog = 0;
+    std::vector<std::pair<SOCKET, bool>> vListenSockets;
+    std::list<Pending> lPending;
+    std::atomic<size_t> nPendingCount;
+};
+
+//! Starts the handshake threads for the listening sockets. Called by StartNode.
+void StartInboundHandshakeThreads(boost::thread_group& threadGroup);
 //! Binds a dedicated, loopback-only listening socket used exclusively as the
 //! local forwarding target for Tor's onion-service connections - see net.cpp.
 bool BindOnionListenPort(std::string& strError);
@@ -488,6 +679,9 @@ extern uint64_t nLocalHostNonce;
 extern CAddrMan addrman;
 /** Maximum number of connections to simultaneously allow (aka connection slots) */
 extern int nMaxConnections;
+//! Connection slots reserved for outbound peers. Inbound peers may use the
+//! rest of nMaxConnections.
+extern const int MAX_OUTBOUND_CONNECTIONS;
 extern bool bOverrideMaxConnections;
 /** Maximum number of inbound connections accepted from a single source IP - see DEFAULT_MAX_INBOUND_FROMIP. */
 extern int nMaxInboundFromIP;
