@@ -72,8 +72,12 @@ $(package)_config_opts_x86_64_mingw64=mingw64
 $(package)_config_opts_i686_mingw32=mingw
 endef
 
+# Keeps the build date out of the binaries, which would otherwise differ on
+# every rebuild of the same release. funcs.mk expands this twice, once into a
+# rule and once to run it, so the literal $date that mkbuildinf.pl contains is
+# written $$$$date.
 define $(package)_preprocess_cmds
-  sed -i.old 's/built on: $date/built on: not available/' util/mkbuildinf.pl && \
+  sed -i.old 's/built on: $$$$date/built on: not available/' util/mkbuildinf.pl && \
   sed -i.old "s|\"engines\", \"apps\", \"test\"|\"engines\"|" Configure
 endef
 
