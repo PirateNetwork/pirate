@@ -7,7 +7,12 @@
 # standalone "fetch master and build" convenience image), and why there's
 # only one build here (build-qt-win.sh already produces both the CLI zip and
 # the QT zip).
-FROM ubuntu:20.04 AS builder
+# Pinned by digest, the multi-architecture index ubuntu:20.04 named when it
+# was pinned: a tag can be moved to other contents, a digest can't. To move
+# to a newer image, read its digest with
+#   docker buildx imagetools inspect ubuntu:20.04
+# and update it in all three zcutil/docker files together.
+FROM ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214 AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get upgrade -y && apt-get install -y \
     build-essential \

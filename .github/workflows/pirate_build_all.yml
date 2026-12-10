@@ -12,14 +12,23 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The homebrew-core commit the macOS jobs install their build tools from
+  # (see zcutil/brew-install-pinned.sh). To update, take the commit from
+  #   git ls-remote https://github.com/Homebrew/homebrew-core.git HEAD
+  HOMEBREW_CORE_COMMIT: a36ba4eaa1650f7ff99c7e8ead6707c1d1f5493c
+
 jobs:
   linux-x86_64:
     name: Linux x86_64 (CLI + QT)
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.pkgver.outputs.version }}
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Free space for the Linux build
         run: |
           df -h /
@@ -58,8 +67,19 @@ jobs:
         run: |
           VERSION="$(cat docker-out/VERSION)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd docker-out && sha256sum -- pirate-cli-*.zip pirate-qt-*.deb pirate-qt-*.zip)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x86_64
           path: |
@@ -70,8 +90,12 @@ jobs:
   windows-x86_64-cross:
     name: Windows x86_64 cross (CLI + QT)
     runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Set version suffix
         shell: bash
         run: |
@@ -97,8 +121,19 @@ jobs:
             -o docker-out \
             -f zcutil/docker/ubuntu20.04-windows-cc.Dockerfile \
             .
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd docker-out && sha256sum -- pirate-*.zip)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x86_64-cross
           path: docker-out/pirate-*.zip
@@ -106,8 +141,12 @@ jobs:
   linux-aarch64-cross:
     name: Linux AArch64 cross (CLI + QT)
     runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Free space for the Linux build
         run: |
           df -h /
@@ -140,8 +179,19 @@ jobs:
             -o docker-out \
             -f zcutil/docker/ubuntu20.04-aarch64-cc.Dockerfile \
             .
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd docker-out && sha256sum -- pirate-cli-*.zip pirate-qt-*.deb pirate-qt-*.zip)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-aarch64-cross
           path: |
@@ -153,8 +203,12 @@ jobs:
     name: CLI (macOS arm64)
     # Pin the arm64 build image to keep macOS major-version changes explicit.
     runs-on: macos-15
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Ensure parent depends alias
         shell: bash
         run: ln -sfn "$PWD/depends" "$PWD/../depends"
@@ -173,26 +227,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew untap aws/tap 2>/dev/null || true
-
-          install_brew_formulae() {
-            missing=()
-            for formula in "$@"; do
-              if ! brew list --formula "$formula" >/dev/null 2>&1; then
-                missing+=("$formula")
-              fi
-            done
-            if [ "${#missing[@]}" -gt 0 ]; then
-              brew install "${missing[@]}"
-            fi
-          }
-
-          install_brew_formulae autoconf automake libtool coreutils bison cmake
-          command -v pkg-config >/dev/null 2>&1 || brew install pkgconf
-          command -v python3 >/dev/null 2>&1 || brew install python
-          command -v wget >/dev/null 2>&1 || brew install wget
-          command -v curl >/dev/null 2>&1 || brew install curl
+          # Versions as homebrew-core has them at HOMEBREW_CORE_COMMIT.
+          ./zcutil/brew-install-pinned.sh autoconf automake libtool coreutils bison cmake pkgconf
+          command -v wget >/dev/null 2>&1 || ./zcutil/brew-install-pinned.sh wget
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        shell: bash
+        run: |
+          # The toolchain ./rust-toolchain names, installed by the rustup that
+          # comes with the runner, which checks what it downloads. No
+          # third-party action runs here.
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - name: Build daemon (macOS)
         env:
           CONFIGURE_FLAGS: --disable-hardening
@@ -224,8 +268,19 @@ jobs:
             src/pirate-cli \
             src/pirate-tx \
             PIRATE_7776
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd dist && shasum -a 256 -- *)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-macos
           path: dist/*
@@ -233,8 +288,12 @@ jobs:
   cli-macos-intel:
     name: CLI (macOS Intel x86_64)
     runs-on: macos-15-intel
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Ensure parent depends alias
         shell: bash
         run: ln -sfn "$PWD/depends" "$PWD/../depends"
@@ -253,26 +312,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew untap aws/tap 2>/dev/null || true
-
-          install_brew_formulae() {
-            missing=()
-            for formula in "$@"; do
-              if ! brew list --formula "$formula" >/dev/null 2>&1; then
-                missing+=("$formula")
-              fi
-            done
-            if [ "${#missing[@]}" -gt 0 ]; then
-              brew install "${missing[@]}"
-            fi
-          }
-
-          install_brew_formulae autoconf automake libtool coreutils bison cmake
-          command -v pkg-config >/dev/null 2>&1 || brew install pkgconf
-          command -v python3 >/dev/null 2>&1 || brew install python
-          command -v wget >/dev/null 2>&1 || brew install wget
-          command -v curl >/dev/null 2>&1 || brew install curl
+          # Versions as homebrew-core has them at HOMEBREW_CORE_COMMIT.
+          ./zcutil/brew-install-pinned.sh autoconf automake libtool coreutils bison cmake pkgconf
+          command -v wget >/dev/null 2>&1 || ./zcutil/brew-install-pinned.sh wget
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        shell: bash
+        run: |
+          # The toolchain ./rust-toolchain names, installed by the rustup that
+          # comes with the runner, which checks what it downloads. No
+          # third-party action runs here.
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - name: Build daemon (macOS)
         env:
           CONFIGURE_FLAGS: --disable-hardening
@@ -304,8 +353,19 @@ jobs:
             src/pirate-cli \
             src/pirate-tx \
             PIRATE_7776
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd dist && shasum -a 256 -- *)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-macos-intel
           path: dist/*
@@ -314,8 +374,12 @@ jobs:
     name: QT (macOS arm64)
     # Pin the arm64 build image to keep macOS major-version changes explicit.
     runs-on: macos-15
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Ensure parent depends alias
         shell: bash
         run: ln -sfn "$PWD/depends" "$PWD/../depends"
@@ -334,27 +398,19 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew untap aws/tap 2>/dev/null || true
-
-          install_brew_formulae() {
-            missing=()
-            for formula in "$@"; do
-              if ! brew list --formula "$formula" >/dev/null 2>&1; then
-                missing+=("$formula")
-              fi
-            done
-            if [ "${#missing[@]}" -gt 0 ]; then
-              brew install "${missing[@]}"
-            fi
-          }
-
-          install_brew_formulae autoconf automake libtool coreutils bison cmake qt@5 create-dmg
-          command -v pkg-config >/dev/null 2>&1 || brew install pkgconf
-          command -v python3 >/dev/null 2>&1 || brew install python
-          command -v wget >/dev/null 2>&1 || brew install wget
-          command -v curl >/dev/null 2>&1 || brew install curl
+          # Versions as homebrew-core has them at HOMEBREW_CORE_COMMIT.
+          # Homebrew disables qt@5 on 2027-05-19, after which it can't be
+          # installed: these jobs need Qt 6 by then.
+          ./zcutil/brew-install-pinned.sh autoconf automake libtool coreutils bison cmake pkgconf qt@5 create-dmg
+          command -v wget >/dev/null 2>&1 || ./zcutil/brew-install-pinned.sh wget
           echo "$(brew --prefix qt@5)/bin" >> "$GITHUB_PATH"
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        shell: bash
+        run: |
+          # The toolchain ./rust-toolchain names, installed by the rustup that
+          # comes with the runner, which checks what it downloads. No
+          # third-party action runs here.
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - name: Build QT (macOS)
         run: |
           chmod +x zcutil/build-qt-mac.sh
@@ -370,8 +426,19 @@ jobs:
           # here since the cli-macos job already publishes its own.
           mkdir -p dist
           cp artifacts/bin/pirate-qt-*.dmg dist/
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd dist && shasum -a 256 -- *)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qt-macos
           path: dist/*
@@ -379,8 +446,12 @@ jobs:
   qt-macos-intel:
     name: QT (macOS Intel x86_64)
     runs-on: macos-15-intel
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Ensure parent depends alias
         shell: bash
         run: ln -sfn "$PWD/depends" "$PWD/../depends"
@@ -399,27 +470,19 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew untap aws/tap 2>/dev/null || true
-
-          install_brew_formulae() {
-            missing=()
-            for formula in "$@"; do
-              if ! brew list --formula "$formula" >/dev/null 2>&1; then
-                missing+=("$formula")
-              fi
-            done
-            if [ "${#missing[@]}" -gt 0 ]; then
-              brew install "${missing[@]}"
-            fi
-          }
-
-          install_brew_formulae autoconf automake libtool coreutils bison cmake qt@5 create-dmg
-          command -v pkg-config >/dev/null 2>&1 || brew install pkgconf
-          command -v python3 >/dev/null 2>&1 || brew install python
-          command -v wget >/dev/null 2>&1 || brew install wget
-          command -v curl >/dev/null 2>&1 || brew install curl
+          # Versions as homebrew-core has them at HOMEBREW_CORE_COMMIT.
+          # Homebrew disables qt@5 on 2027-05-19, after which it can't be
+          # installed: these jobs need Qt 6 by then.
+          ./zcutil/brew-install-pinned.sh autoconf automake libtool coreutils bison cmake pkgconf qt@5 create-dmg
+          command -v wget >/dev/null 2>&1 || ./zcutil/brew-install-pinned.sh wget
           echo "$(brew --prefix qt@5)/bin" >> "$GITHUB_PATH"
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        shell: bash
+        run: |
+          # The toolchain ./rust-toolchain names, installed by the rustup that
+          # comes with the runner, which checks what it downloads. No
+          # third-party action runs here.
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - name: Build QT (macOS)
         run: |
           chmod +x zcutil/build-qt-mac.sh
@@ -435,14 +498,25 @@ jobs:
           # here since the cli-macos-intel job already publishes its own.
           mkdir -p dist
           cp artifacts/bin/pirate-qt-*.dmg dist/
+      - name: Record artifact hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The signing job checks what it downloads against these,
+          # so a file altered after the build is never signed.
+          {
+            echo "sha256<<EOF"
+            (cd dist && shasum -a 256 -- *)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qt-macos-intel
           path: dist/*
 
-  release:
-    name: Sign and Release
+  sign:
+    name: Sign release
     # Real releases: pushing a vX.Y.Z tag. Auto-releases: every push to
     # master, versioned from configure.ac plus a git-sha suffix (see "Set
     # version suffix" steps above) so they don't collide with each other.
@@ -456,18 +530,23 @@ jobs:
       - cli-macos-intel
       - qt-macos
       - qt-macos-intel
+    # This job holds the signing key, so it can't write to the repository or
+    # publish anything, and it runs no third-party action. The publish job
+    # below has write access but never sees the key. The key's secrets belong
+    # in this environment, whose protection rules decide which refs may use
+    # them, so that a pushed tag or branch can't run its own signing script
+    # with the key.
+    environment: release-signing
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
-      - name: Install signing dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnupg zip
+          persist-credentials: false
       - name: Download build artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: downloaded
       - name: Collect artifacts
@@ -475,6 +554,47 @@ jobs:
           mkdir -p release
           find downloaded -type f -print0 | xargs -0 -I{} mv {} release/
           ls -la release
+      - name: Check the artifact names
+        env:
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
+        run: |
+          # Every file is passed to gpg and zip by name in this job, which
+          # holds the key: only plain release names are accepted. Each must
+          # carry the version too, as only those are signed, and every
+          # published file must be.
+          BAD=0
+          for f in release/* release/.[!.]*; do
+            [ -e "$f" ] || continue
+            name="${f#release/}"
+            if ! [[ "$name" =~ ^pirate-[A-Za-z0-9._+-]+$ ]] || [[ "$name" != *"-v${VERSION}"* ]]; then
+              echo "Unexpected artifact name: $name"
+              BAD=1
+            fi
+          done
+          if [ "$BAD" = 1 ]; then
+            echo "Not signing."
+            exit 1
+          fi
+      - name: Check the artifacts are the ones the builds made
+        env:
+          SHA256_LINUX_X86_64: ${{ needs.linux-x86_64.outputs.sha256 }}
+          SHA256_WINDOWS_X86_64: ${{ needs.windows-x86_64-cross.outputs.sha256 }}
+          SHA256_LINUX_AARCH64: ${{ needs.linux-aarch64-cross.outputs.sha256 }}
+          SHA256_CLI_MACOS: ${{ needs.cli-macos.outputs.sha256 }}
+          SHA256_CLI_MACOS_INTEL: ${{ needs.cli-macos-intel.outputs.sha256 }}
+          SHA256_QT_MACOS: ${{ needs.qt-macos.outputs.sha256 }}
+          SHA256_QT_MACOS_INTEL: ${{ needs.qt-macos-intel.outputs.sha256 }}
+        run: |
+          # Each build job reported the hash of every file it uploaded. Sign
+          # only if exactly those files, unchanged, were downloaded.
+          printf '%s\n' "$SHA256_LINUX_X86_64" "$SHA256_WINDOWS_X86_64" "$SHA256_LINUX_AARCH64" \
+            "$SHA256_CLI_MACOS" "$SHA256_CLI_MACOS_INTEL" "$SHA256_QT_MACOS" "$SHA256_QT_MACOS_INTEL" \
+            | sed '/^$/d' | sort -k2 > "$RUNNER_TEMP/expected.sha256"
+          (cd release && sha256sum -- *) | sort -k2 > "$RUNNER_TEMP/downloaded.sha256"
+          if ! diff -u "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/downloaded.sha256"; then
+            echo "The downloaded artifacts aren't the ones the build jobs made; not signing."
+            exit 1
+          fi
       - name: Import GPG signing key
         env:
           PIRATE_GPG_PRIVATE_KEY: ${{ secrets.PIRATE_GPG_PRIVATE_KEY }}
@@ -492,20 +612,78 @@ jobs:
           chmod 700 ~/.gnupg
           echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
           gpgconf --kill gpg-agent
+          # The passphrase goes in on a file descriptor, not the command line,
+          # where other processes could read it.
           printf '%s' "$PIRATE_GPG_PRIVATE_KEY" \
             | tr -d '\r' \
             | sed 's/-----BEGIN PGP PRIVATE KEY BLOCK-----/-----BEGIN PGP PRIVATE KEY BLOCK-----\n/; s/-----END PGP PRIVATE KEY BLOCK-----/\n-----END PGP PRIVATE KEY BLOCK-----/' \
             | sed -n '/-----BEGIN PGP PRIVATE KEY BLOCK-----/,/-----END PGP PRIVATE KEY BLOCK-----/p' \
-            | gpg --batch --pinentry-mode loopback --passphrase "$PIRATE_GPG_PASSPHRASE" --import
+            | gpg --batch --pinentry-mode loopback --passphrase-fd 3 --import 3<<<"$PIRATE_GPG_PASSPHRASE"
       - name: Sign artifacts
         env:
           PIRATE_GPG_PASSPHRASE: ${{ secrets.PIRATE_GPG_PASSPHRASE }}
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
         run: |
-          VERSION="${{ needs.linux-x86_64.outputs.version }}"
           ./zcutil/signbinaries.sh --version "$VERSION"
-      - name: Generate release notes
+      - name: Remove the signing key
+        if: always()
         run: |
-          VERSION="${{ needs.linux-x86_64.outputs.version }}"
+          gpgconf --kill gpg-agent || true
+          rm -rf ~/.gnupg
+      - name: Record signed release hashes
+        id: hashes
+        shell: bash
+        run: |
+          # The publish job checks what it downloads against these.
+          {
+            echo "sha256<<EOF"
+            (cd release && sha256sum -- pirate-* signatures-*.zip)
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload the signed release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: |
+            release/pirate-*
+            release/signatures-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    needs:
+      - linux-x86_64
+      - sign
+    # Writes the release, but never holds the signing key, and publishes with
+    # GitHub's own command-line tool rather than a third-party action.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the signed release
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: signed-release
+          path: release
+      - name: Check the files are the ones the signing job made
+        env:
+          SHA256_SIGNED: ${{ needs.sign.outputs.sha256 }}
+        run: |
+          printf '%s\n' "$SHA256_SIGNED" | sed '/^$/d' | sort -k2 > "$RUNNER_TEMP/expected.sha256"
+          (cd release && sha256sum -- *) | sort -k2 > "$RUNNER_TEMP/downloaded.sha256"
+          if ! diff -u "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/downloaded.sha256"; then
+            echo "The downloaded files aren't the ones the signing job made; not publishing."
+            exit 1
+          fi
+      - name: Generate release notes
+        env:
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
+        run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             NOTES_RAW="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
           else
@@ -533,13 +711,52 @@ jobs:
           echo "RELEASE_TITLE=Version ${VERSION} Signed Release" >> "$GITHUB_ENV"
           cat release_body.md
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
-        with:
-          name: ${{ env.RELEASE_TITLE }}
-          tag_name: v${{ needs.linux-x86_64.outputs.version }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-          body_path: release_body.md
-          files: |
-            release/pirate-*
-            release/signatures-*.zip
-          fail_on_unmatched_files: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          PRERELEASE=true
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PRERELEASE=false
+            # A release goes out under the tag that was pushed, never another.
+            if [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+              echo "Pushed tag $GITHUB_REF_NAME doesn't match the built version $VERSION; not publishing."
+              exit 1
+            fi
+          fi
+          shopt -s nullglob
+          BINARIES=(release/pirate-*)
+          SIGNATURES=(release/signatures-*.zip)
+          if [ "${#BINARIES[@]}" -eq 0 ] || [ "${#SIGNATURES[@]}" -eq 0 ]; then
+            echo "The signed release is missing its binaries or its signatures."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A published final release keeps the files people downloaded. A
+            # prerelease (the master auto-builds) or a draft left by an
+            # interrupted run is replaced and published.
+            STATE="$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')"
+            if [ "$STATE" = "false false" ]; then
+              echo "Release $TAG is already published; delete it first to replace it."
+              exit 1
+            fi
+            # Files first, then the release is published, so it is never
+            # public with some of its files missing or left from before.
+            gh release upload "$TAG" --clobber "${BINARIES[@]}" "${SIGNATURES[@]}"
+            declare -A KEEP=()
+            for f in "${BINARIES[@]}" "${SIGNATURES[@]}"; do
+              KEEP["${f#release/}"]=1
+            done
+            while IFS= read -r asset; do
+              if [ -n "$asset" ] && [ -z "${KEEP[$asset]:-}" ]; then
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done < <(gh release view "$TAG" --json assets --jq '.assets[].name')
+            gh release edit "$TAG" --title "$RELEASE_TITLE" --notes-file release_body.md \
+              --prerelease="$PRERELEASE" --draft=false
+          else
+            gh release create "$TAG" --title "$RELEASE_TITLE" --notes-file release_body.md \
+              --target "$GITHUB_SHA" --prerelease="$PRERELEASE" "${BINARIES[@]}" "${SIGNATURES[@]}"
+          fi
